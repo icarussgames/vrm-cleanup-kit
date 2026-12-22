@@ -729,7 +729,7 @@ def detect_landmarks(arm, body, head, hair, all_meshes, bmap):
             "crotch": {"enabled": True, "iterations": 18, "weldMm": 2.5},
             "legStraighten": {"enabled": need_leg_fix, "upperInwardDeg": sug_upper, "lowerOutwardDeg": sug_lower},
             "neck": {"cleanShoulderWeights": True, "extEnabled": (body != head), "extHeightMm": 27.0, "forwardSlopeMm": -9.5, "taperTip": 0.48, "neckTaperPct": 0.0, "headSkirtTuckMm": 0.0},
-            "skinMatch": {"enabled": (head is not None and head != body), "strength": 0.85, "maxLShift": 10.0, "microGrain": 0.45, "dilatePx": 4, "blushRejectPercentile": 55},
+            "skinMatch": {"enabled": (head is not None and head != body), "strength": 0.85, "maxLShift": 10.0, "microGrain": 0.45, "dilatePx": 4, "blushRejectPercentile": 55, "repairSideSeams": True},
             "heightScale": {"enabled": False, "targetHeightM": round(height, 3)},
             "springs": {
                 "breasts": {
@@ -1849,6 +1849,152 @@ def apply_cleanup(config, out_vrm=None, out_glb=None, out_blend=None, report_pat
                             "matchedPx": int(clean_b.sum()),
                             "extraMaterials": extra_mats,
                         }
+                    if cfg("skinMatch", "repairSideSeams") is not False:
+                        n_rot_s = body.matrix_world.to_3x3().normalized()
+                        v_ny = np.array([abs((n_rot_s @ v.normal).normalized().y) for v in body.data.vertices], dtype=np.float32)
+
+                        def _rasterize_ny(tris_uv_ny, W_r, H_r):
+                            val_img = np.ones((H_r, W_r), dtype=np.float32)
+                            cov_m = np.zeros((H_r, W_r), dtype=bool)
+                            for (u0, v0, s0), (u1, v1, s1), (u2, v2, s2) in tris_uv_ny:
+                                x0, y0 = u0 * (W_r - 1), v0 * (H_r - 1)
+                                x1, y1 = u1 * (W_r - 1), v1 * (H_r - 1)
+                                x2, y2 = u2 * (W_r - 1), v2 * (H_r - 1)
+                                xmin = max(0, int(np.floor(min(x0, x1, x2))))
+                                xmax = min(W_r - 1, int(np.ceil(max(x0, x1, x2))))
+                                ymin = max(0, int(np.floor(min(y0, y1, y2))))
+                                ymax = min(H_r - 1, int(np.ceil(max(y0, y1, y2))))
+                                if xmax < xmin or ymax < ymin: continue
+                                denom = (y1 - y2) * (x0 - x2) + (x2 - x1) * (y0 - y2)
+                                if abs(denom) < 1e-8: continue
+                                inv_d = 1.0 / denom
+                                xs = np.arange(xmin, xmax + 1, dtype=np.float32)[None, :]
+                                ys = np.arange(ymin, ymax + 1, dtype=np.float32)[:, None]
+                                w0 = ((y1 - y2) * (xs - x2) + (x2 - x1) * (ys - y2)) * inv_d
+                                w1 = ((y2 - y0) * (xs - x2) + (x0 - x2) * (ys - y2)) * inv_d
+                                w2 = 1.0 - w0 - w1
+                                inside = (w0 >= -1e-3) & (w1 >= -1e-3) & (w2 >= -1e-3)
+                                if not np.any(inside): continue
+                                sub_v = val_img[ymin:ymax+1, xmin:xmax+1]
+                                sub_c = cov_m[ymin:ymax+1, xmin:xmax+1]
+                                interp = w0 * s0 + w1 * s1 + w2 * s2
+                                sub_v[inside] = np.where(sub_c[inside], np.minimum(sub_v[inside], interp[inside]), interp[inside])
+                                sub_c[inside] = True
+                            return val_img, cov_m
+
+                        def _box_blur_3x(arr, r):
+                            out = arr.astype(np.float32, copy=True)
+                            r = int(r)
+                            if r < 1: return out
+                            k = 2 * r + 1
+                            for _ in range(3):
+                                p = np.pad(out, ((0, 0), (r, r)), mode="edge")
+                                c = np.pad(np.cumsum(p, axis=1, dtype=np.float64), ((0, 0), (1, 0)), mode="constant")
+                                out = ((c[:, k:] - c[:, :-k]) / k).astype(np.float32)
+                                p = np.pad(out, ((r, r), (0, 0)), mode="edge")
+                                c = np.pad(np.cumsum(p, axis=0, dtype=np.float64), ((1, 0), (0, 0)), mode="constant")
+                                out = ((c[k:, :] - c[:-k, :]) / k).astype(np.float32)
+                            return out
+
+                        def _fast_blur(arr, rad_4k):
+                            Hs, Ws = arr.shape
+                            step = 4 if (Hs >= 2048 and Ws >= 2048) else 1
+                            if step > 1:
+                                hs, ws = Hs // step, Ws // step
+                                small = arr[:hs*step, :ws*step].reshape(hs, step, ws, step).mean(axis=(1, 3))
+                                b = _box_blur_3x(small, max(1, int(round(rad_4k / step))))
+                                y_s = np.linspace(0, hs - 1, Hs, dtype=np.float32)
+                                x_s = np.linspace(0, ws - 1, Ws, dtype=np.float32)
+                                yi0 = np.floor(y_s).astype(np.int32); yi1 = np.minimum(yi0 + 1, hs - 1)
+                                wy = (y_s - yi0)[:, None]
+                                tmp = b[yi0, :] * (1.0 - wy) + b[yi1, :] * wy
+                                xi0 = np.floor(x_s).astype(np.int32); xi1 = np.minimum(xi0 + 1, ws - 1)
+                                wx = (x_s - xi0)[None, :]
+                                return tmp[:, xi0] * (1.0 - wx) + tmp[:, xi1] * wx
+                            return _box_blur_3x(arr, rad_4k)
+
+                        seam_rep = []
+                        seen_s_imgs = {head_img}
+                        for mi in range(len(body.data.materials)):
+                            m_img = find_basecolor_image(body, mi)
+                            if not m_img or m_img in seen_s_imgs: continue
+                            seen_s_imgs.add(m_img)
+                            MW, MH = m_img.size[0], m_img.size[1]
+                            tris_ny = [
+                                (
+                                    (b_uv[tri.loops[0]].uv[0], b_uv[tri.loops[0]].uv[1], float(v_ny[tri.vertices[0]])),
+                                    (b_uv[tri.loops[1]].uv[0], b_uv[tri.loops[1]].uv[1], float(v_ny[tri.vertices[1]])),
+                                    (b_uv[tri.loops[2]].uv[0], b_uv[tri.loops[2]].uv[1], float(v_ny[tri.vertices[2]])),
+                                )
+                                for tri in body.data.loop_triangles if tri.material_index == mi
+                            ]
+                            if not tris_ny: continue
+                            ny_map, cov_m = _rasterize_ny(tris_ny, MW, MH)
+                            if not np.any(cov_m): continue
+                            m_px = np.array(m_img.pixels[:], dtype=np.float32).reshape(MH, MW, 4)
+                            m_rgb = m_px[:, :, :3].copy()
+                            prgb = m_rgb[cov_m]
+                            plab = srgb_to_lab(prgb)
+                            pny = ny_map[cov_m]
+                            mcmax, mcmin = prgb.max(axis=1), prgb.min(axis=1)
+                            psat = np.where(mcmax > 1e-5, (mcmax - mcmin) / np.maximum(mcmax, 1e-5), 0.0)
+                            fb_clean = (
+                                (pny > 0.65)
+                                & (plab[:, 0] > 62) & (plab[:, 0] < 95)
+                                & (plab[:, 1] > 3) & (plab[:, 1] < 16)
+                                & (plab[:, 2] > 2) & (plab[:, 2] < 16)
+                                & (psat > 0.08) & (psat < 0.42)
+                            )
+                            if int(fb_clean.sum()) < 500: continue
+                            ref_lab = np.median(plab[fb_clean], axis=0)
+                            hue_deg = np.degrees(np.arctan2(plab[:, 2], np.maximum(plab[:, 1], 0.1)))
+                            excess_a = plab[:, 1] - ref_lab[1]
+                            excess_b = plab[:, 2] - ref_lab[2]
+                            g_ny = 1.0 - smootherstep(0.18, 0.78, pny)
+                            g_red_spill = smootherstep(6.5, 13.0, excess_a) * (1.0 - smootherstep(0.50, 0.92, pny))
+                            g_geo = np.maximum(g_ny, g_red_spill)
+                            g_hue = smootherstep(12.0, 22.0, hue_deg) * (1.0 - smootherstep(48.0, 58.0, hue_deg))
+                            g_lum = smootherstep(32.0, 46.0, plab[:, 0]) * (1.0 - smootherstep(91.0, 96.0, plab[:, 0]))
+                            g_sat = 1.0 - smootherstep(0.62, 0.78, psat)
+                            g_chroma = smootherstep(1.8, 6.5, excess_a)
+                            w_seam = g_geo * g_hue * g_lum * g_sat * g_chroma
+                            n_seam = int((w_seam > 0.15).sum())
+                            if n_seam < 500: continue
+                            new_lab = plab.copy()
+                            new_lab[:, 1] = plab[:, 1] - w_seam * (excess_a * 0.94)
+                            new_lab[:, 2] = plab[:, 2] - w_seam * (excess_b * 0.94)
+                            nat_L = ref_lab[0] - 2.0 * g_ny
+                            l_deficit = np.maximum(0.0, nat_L - plab[:, 0])
+                            l_str = np.clip(w_seam * smootherstep(1.8, 7.5, excess_a) * 0.90, 0.0, 0.94)
+                            new_lab[:, 0] = plab[:, 0] + l_str * l_deficit
+                            full_lab = np.zeros((MH, MW, 3), dtype=np.float32)
+                            full_lab[cov_m] = new_lab
+                            skin_val_2d = np.zeros((MH, MW), dtype=np.float32)
+                            skin_ok = g_hue * g_lum * g_sat * (1.0 - smootherstep(48.0, 56.0, hue_deg))
+                            skin_val_2d[cov_m] = np.where((skin_ok > 0.5) | fb_clean, 1.0, 0.0)
+                            den = _fast_blur(skin_val_2d, 24.0)
+                            core_w = np.zeros((MH, MW), dtype=np.float32)
+                            core_w[cov_m] = w_seam * (1.0 - smootherstep(0.10, 0.48, pny)) * 0.72
+                            ok_den = den > 0.25
+                            for ch in range(3):
+                                num = _fast_blur(full_lab[:, :, ch] * skin_val_2d, 24.0)
+                                sm_ch = np.where(ok_den, num / np.maximum(den, 1e-4), full_lab[:, :, ch])
+                                full_lab[:, :, ch] = full_lab[:, :, ch] * (1.0 - core_w) + sm_ch * core_w
+                            rep_lab = full_lab[cov_m]
+                            if grain_amp > 1e-3:
+                                rng_s = np.random.default_rng(77 + mi)
+                                rep_lab[:, 0] += w_seam * rng_s.normal(0.0, min(0.35, grain_amp), len(rep_lab))
+                            m_rgb[cov_m] = lab_to_srgb(rep_lab)
+                            ed_m = np.zeros((MH, MW), dtype=bool)
+                            ed_m[cov_m] = w_seam > 0.05
+                            if dil_px > 0:
+                                m_rgb = dilate_into_margins(m_rgb, ed_m, cov_m, iters=max(dil_px, 6))
+                            m_px[:, :, :3] = np.clip(m_rgb, 0.0, 1.0)
+                            m_img.pixels.foreach_set(m_px.ravel())
+                            m_img.update(); m_img.pack()
+                            seam_rep.append({"image": m_img.name, "repairedPx": n_seam})
+                        if seam_rep and isinstance(report["steps"].get("skinMatch"), dict):
+                            report["steps"]["skinMatch"]["sideSeamRepair"] = seam_rep
 
     # Stage 2.6: Floor Alignment (minZ = 0.00000) & Optional Canonical Height Scale
     scale_factor = 1.0
@@ -1933,15 +2079,19 @@ def apply_cleanup(config, out_vrm=None, out_glb=None, out_blend=None, report_pat
         bL_h, bL_t = scale_pt(br_cfg["baseL"]), scale_pt(br_cfg["tipL"])
         bR_h, bR_t = (Vector((-bL_h.x, bL_h.y, bL_h.z)), Vector((-bL_t.x, bL_t.y, bL_t.z))) if br_cfg.get("mirror", True) else (scale_pt(br_cfg["baseR"]), scale_pt(br_cfg["tipR"]))
         r_m = [v / 1000.0 * scale_factor for v in br_cfg["radiiMm"]]
-        spring_specs.append(("Breast_L", uch_b, bL_h, bL_t, bL_t.lerp(bL_h, 0.28), r_m, float(br_cfg["peakWeight"]), float(br_cfg["stiffness"]), float(br_cfg["dragForce"]), float(br_cfg["gravityPower"]), float(br_cfg["hitRadius"]), +1))
-        spring_specs.append(("Breast_R", uch_b, bR_h, bR_t, bR_t.lerp(bR_h, 0.28), r_m, float(br_cfg["peakWeight"]), float(br_cfg["stiffness"]), float(br_cfg["dragForce"]), float(br_cfg["gravityPower"]), float(br_cfg["hitRadius"]), -1))
+        br_cbias = float(br_cfg.get("centerBias", 0.28))
+        br_plat = float(br_cfg.get("plateau", 0.24))
+        spring_specs.append(("Breast_L", uch_b, bL_h, bL_t, bL_t.lerp(bL_h, br_cbias), r_m, float(br_cfg["peakWeight"]), br_plat, float(br_cfg["stiffness"]), float(br_cfg["dragForce"]), float(br_cfg["gravityPower"]), float(br_cfg["hitRadius"]), +1))
+        spring_specs.append(("Breast_R", uch_b, bR_h, bR_t, bR_t.lerp(bR_h, br_cbias), r_m, float(br_cfg["peakWeight"]), br_plat, float(br_cfg["stiffness"]), float(br_cfg["dragForce"]), float(br_cfg["gravityPower"]), float(br_cfg["hitRadius"]), -1))
 
     if gl_cfg.get("enabled", True):
         gL_h, gL_t = scale_pt(gl_cfg["baseL"]), scale_pt(gl_cfg["tipL"])
         gR_h, gR_t = (Vector((-gL_h.x, gL_h.y, gL_h.z)), Vector((-gL_t.x, gL_t.y, gL_t.z))) if gl_cfg.get("mirror", True) else (scale_pt(gl_cfg["baseR"]), scale_pt(gl_cfg["tipR"]))
         r_m = [v / 1000.0 * scale_factor for v in gl_cfg["radiiMm"]]
-        spring_specs.append(("Glute_L", hips_b, gL_h, gL_t, gL_t.lerp(gL_h, 0.26), r_m, float(gl_cfg["peakWeight"]), float(gl_cfg["stiffness"]), float(gl_cfg["dragForce"]), float(gl_cfg["gravityPower"]), float(gl_cfg["hitRadius"]), +1))
-        spring_specs.append(("Glute_R", hips_b, gR_h, gR_t, gR_t.lerp(gR_h, 0.26), r_m, float(gl_cfg["peakWeight"]), float(gl_cfg["stiffness"]), float(gl_cfg["dragForce"]), float(gl_cfg["gravityPower"]), float(gl_cfg["hitRadius"]), -1))
+        gl_cbias = float(gl_cfg.get("centerBias", 0.26))
+        gl_plat = float(gl_cfg.get("plateau", 0.24))
+        spring_specs.append(("Glute_L", hips_b, gL_h, gL_t, gL_t.lerp(gL_h, gl_cbias), r_m, float(gl_cfg["peakWeight"]), gl_plat, float(gl_cfg["stiffness"]), float(gl_cfg["dragForce"]), float(gl_cfg["gravityPower"]), float(gl_cfg["hitRadius"]), +1))
+        spring_specs.append(("Glute_R", hips_b, gR_h, gR_t, gR_t.lerp(gR_h, gl_cbias), r_m, float(gl_cfg["peakWeight"]), gl_plat, float(gl_cfg["stiffness"]), float(gl_cfg["dragForce"]), float(gl_cfg["gravityPower"]), float(gl_cfg["hitRadius"]), -1))
 
     bpy.ops.object.select_all(action="DESELECT")
     arm.select_set(True); bpy.context.view_layer.objects.active = arm
@@ -1974,7 +2124,7 @@ def apply_cleanup(config, out_vrm=None, out_glb=None, out_blend=None, report_pat
             W[i].pop(old_b, None)
 
     spring_counts = {}
-    for bname, _, hw, tw, ctr, radii, peak, stiff, drag, grav, hrad, sgn in spring_specs:
+    for bname, _, hw, tw, ctr, radii, peak, plat, stiff, drag, grav, hrad, sgn in spring_specs:
         is_breast = "Breast" in bname
         affected = 0
         for i in range(len(W)):
@@ -1988,10 +2138,30 @@ def apply_cleanup(config, out_vrm=None, out_glb=None, out_blend=None, report_pat
             r = math.sqrt(((p[0] - ctr.x) / max(1e-4, radii[0])) ** 2 + ((p[1] - ctr.y) / max(1e-4, radii[1])) ** 2 + ((p[2] - ctr.z) / max(1e-4, radii[2])) ** 2)
             if r >= 1.0:
                 continue
-            w_sp = peak * (1.0 - float(smootherstep(0.24, 1.0, r)))
+            w_sp = peak * (1.0 - float(smootherstep(plat, 1.0, r)))
+            if is_breast and plat > 0.30:
+                m_x = float(smootherstep(0.006 * scale_factor, 0.022 * scale_factor, p[0] * sgn))
+                y_wall = hw.y + 0.008 * scale_factor - 0.036 * scale_factor * float(smootherstep(ctr.z - 0.32 * radii[2], ctr.z - 0.85 * radii[2], p[2]))
+                m_y = float(smootherstep(y_wall, y_wall - 0.028 * scale_factor, p[1]))
+                w_sp *= m_x * m_y
             if w_sp <= 1e-4:
                 continue
-            cur = sorted([(k, v) for k, v in W[i].items() if k != bname and v > 1e-5], key=lambda kv: -kv[1])[:3]
+            base_d = dict(W[i])
+            base_d.pop(bname, None)
+            if is_breast and w_sp > 0.04:
+                purge_a = float(smootherstep(0.03, 0.14, w_sp))
+                leaked_sh = 0.0
+                for sb_n in (sh_l_b, sh_r_b, ua_l_b, ua_r_b):
+                    wb = base_d.get(sb_n, 0.0)
+                    if wb > 1e-5:
+                        rm = wb * purge_a
+                        base_d[sb_n] = wb - rm
+                        if base_d[sb_n] <= 1e-5:
+                            base_d.pop(sb_n, None)
+                        leaked_sh += rm
+                if leaked_sh > 1e-5:
+                    base_d[uch_b] = base_d.get(uch_b, 0.0) + leaked_sh
+            cur = sorted([(k, v) for k, v in base_d.items() if v > 1e-5], key=lambda kv: -kv[1])[:3]
             s_cur = sum(v for _, v in cur)
             nd = {bname: w_sp}
             if s_cur > 1e-6:
@@ -2023,8 +2193,22 @@ def apply_cleanup(config, out_vrm=None, out_glb=None, out_blend=None, report_pat
                         blend = 0.20 if w0 > 0.65 else 0.42
                         wn = w0 * (1.0 - blend) + avg_nb * blend
                         if wn > 1e-4:
-                            cur_base = W_upd.get(i, dict(W[i]))
-                            others = sorted([(k, v) for k, v in cur_base.items() if k != b and v > 1e-5], key=lambda kv: -kv[1])[:3]
+                            cur_base = dict(W_upd.get(i, W[i]))
+                            cur_base.pop(b, None)
+                            if "Breast" in b and wn > 0.04:
+                                pa = float(smootherstep(0.03, 0.14, wn))
+                                lk = 0.0
+                                for sbn in (sh_l_b, sh_r_b, ua_l_b, ua_r_b):
+                                    wb = cur_base.get(sbn, 0.0)
+                                    if wb > 1e-5:
+                                        rm = wb * pa
+                                        cur_base[sbn] = wb - rm
+                                        if cur_base[sbn] <= 1e-5:
+                                            cur_base.pop(sbn, None)
+                                        lk += rm
+                                if lk > 1e-5:
+                                    cur_base[uch_b] = cur_base.get(uch_b, 0.0) + lk
+                            others = sorted([(k, v) for k, v in cur_base.items() if v > 1e-5], key=lambda kv: -kv[1])[:3]
                             so = sum(v for _, v in others)
                             nd = {b: wn}
                             if so > 1e-6:
@@ -2045,7 +2229,7 @@ def apply_cleanup(config, out_vrm=None, out_glb=None, out_blend=None, report_pat
                 if sb.springs[idx].vrm_name == old_b:
                     sb.springs.remove(idx)
         active_chains = []
-        for bname, _, hw, tw, ctr, radii, peak, stiff, drag, grav, hrad, sgn in spring_specs:
+        for bname, _, hw, tw, ctr, radii, peak, plat, stiff, drag, grav, hrad, sgn in spring_specs:
             if spring_counts.get(bname, 0) == 0:
                 continue
             sp = sb.springs.add()
