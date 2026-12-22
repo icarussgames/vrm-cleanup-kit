@@ -1,0 +1,73 @@
+{
+  "topology": {
+    "pruneMicroShardsMaxVerts": 8,
+    "weldUvSplitsMm": 0.25,
+    "shellHarmonizeRadiusMm": 22.0,
+    "shellHarmonizePasses": 7,
+    "coincidentSeamLockMm": 2.0
+  },
+  "armpits": {
+    "enabled": true,
+    "diagSlope": 0.34,
+    "blendWidth": 0.115,
+    "smoothPasses": 6,
+    "bustGuard": true,
+    "stripHeadNeck": true
+  },
+  "waist": {
+    "enabled": true,
+    "bandWidth": 0.17,
+    "smoothPasses": 4
+  },
+  "crotch": {
+    "enabled": true,
+    "iterations": 18,
+    "weldMm": 2.5
+  },
+  "legStraighten": {
+    "enabled": false,
+    "upperInwardDeg": 0.0,
+    "lowerOutwardDeg": 0.0
+  },
+  "neck": {
+    "cleanShoulderWeights": true,
+    "extEnabled": true,
+    "extHeightMm": 27.0,
+    "forwardSlopeMm": -9.5,
+    "taperTip": 0.48,
+    "neckTaperPct": 0.0,
+    "headSkirtTuckMm": 0.0
+  },
+  "skinMatch": {
+    "enabled": true,
+    "strength": 0.85,
+    "maxLShift": 10.0,
+    "microGrain": 0.45,
+    "dilatePx": 4,
+    "blushRejectPercentile": 55
+  },
+  "heightScale": {
+    "enabled": false,
+    "targetHeightM": 1.68
+  },
+  "springs": {
+    "breasts": {
+      "enabled": true,
+      "mirror": true,
+      "peakWeight": 0.90,
+      "stiffness": 1.25,
+      "dragForce": 0.14,
+      "gravityPower": 0.07,
+      "hitRadius": 0.024
+    },
+    "glutes": {
+      "enabled": true,
+      "mirror": true,
+      "peakWeight": 0.86,
+      "stiffness": 1.55,
+      "dragForce": 0.16,
+      "gravityPower": 0.06,
+      "hitRadius": 0.024
+    }
+  }
+}

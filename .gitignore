@@ -1,0 +1,9 @@
+__pycache__/
+*.pyc
+node_modules/
+.DS_Store
+Thumbs.db
+*.blend1
+*.log
+out/
+tmp/
