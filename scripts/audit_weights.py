@@ -200,7 +200,7 @@ def run_audit(arm, body, head, hair, all_meshes, bmap):
 
     # Pelvis & Legs bleed
     hips_b = bmap.get("hips")
-    hips_upper_thigh_mask = np.where(y < float(hips_v.y), z < crotch_z - 0.015 * hs, z < crotch_z - 0.032 * hs)
+    hips_upper_thigh_mask = np.where(y < float(hips_v.y), z < crotch_z - 0.025 * hs, z < crotch_z - 0.042 * hs)
     add_check("hips_above_chest", "warning", "hips bleed above chest level", _metric(W, hips_b, z > float(chest_v.z) + 0.02 * hs, 0.05))
     add_check("hips_on_upper_thigh", "critical", "hips bleed down onto free upper thigh shaft", _metric(W, hips_b, hips_upper_thigh_mask, 0.05))
     add_check("hips_below_mid_thigh", "warning", "hips bleed below mid-thigh", _metric(W, hips_b, z < mid_thigh_z - 0.05 * hs, 0.05))

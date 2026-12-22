@@ -1048,16 +1048,17 @@ def apply_cleanup(config, out_vrm=None, out_glb=None, out_blend=None, report_pat
     def _inguinal_hinge_z(x, y):
         ax = abs(x)
         hy = float(hips_p.y) if hips_p else 0.0
-        front_t = float(smootherstep(hy + 0.035 * h_scale, hy - 0.035 * h_scale, y))
-        z_front = crotch_z + 0.022 * h_scale + 0.44 * max(0.0, ax - 0.016 * h_scale)
-        z_back = crotch_z + 0.014 * h_scale + 0.24 * max(0.0, ax - 0.022 * h_scale)
+        front_t = float(smootherstep(hy + 0.040 * h_scale, hy - 0.040 * h_scale, y))
+        z_front = crotch_z + 0.040 * h_scale + 0.28 * max(0.0, ax - 0.020 * h_scale)
+        z_back = crotch_z + 0.034 * h_scale + 0.18 * max(0.0, ax - 0.025 * h_scale)
         return front_t * z_front + (1.0 - front_t) * z_back
+
+    hinge_band = 0.072 * h_scale
 
     if cfg("crotch", "enabled") and hips_p:
         c_iters = min(6, max(2, int(cfg("crotch", "iterations")) // 3))
         weld_m = float(cfg("crotch", "weldMm")) / 1000.0
-        hinge_band = 0.042 * h_scale
-        z_cr_lo, z_cr_hi = crotch_z - 0.18 * h_scale, float(hips_p.z) + 0.05 * h_scale
+        z_cr_lo, z_cr_hi = crotch_z - 0.18 * h_scale, float(hips_p.z) + 0.06 * h_scale
         pelvic_verts = []
         crotch_sub = (hips_b, ul_l_b, ul_r_b)
         for i in range(len(W)):
@@ -1073,11 +1074,9 @@ def apply_cleanup(config, out_vrm=None, out_glb=None, out_blend=None, report_pat
             w_hips_raw = float(smootherstep(z_h - hinge_band, z_h + hinge_band, z))
             mid_bridge = (
                 float(smootherstep(0.024 * h_scale, 0.005 * h_scale, ax))
-                * float(smootherstep(crotch_z - 0.010 * h_scale, crotch_z + 0.018 * h_scale, z))
+                * float(smootherstep(crotch_z - 0.012 * h_scale, crotch_z + 0.022 * h_scale, z))
             )
-            w_h = max(w_hips_raw, mid_bridge * 0.92)
-            thigh_cut = float(smootherstep(z_h - hinge_band * 0.95, z_h - hinge_band * 1.15, z))
-            w_h *= (1.0 - thigh_cut)
+            w_h = max(w_hips_raw, mid_bridge * 0.90)
             w_l = max(0.0, 1.0 - w_h)
             nd = dict(W[i])
             for b in crotch_sub:
@@ -1096,7 +1095,7 @@ def apply_cleanup(config, out_vrm=None, out_glb=None, out_blend=None, report_pat
 
         band_verts = [
             i for i in pelvic_verts
-            if abs(bwv[i, 2] - _inguinal_hinge_z(bwv[i, 0], bwv[i, 1])) < hinge_band * 1.35
+            if abs(bwv[i, 2] - _inguinal_hinge_z(bwv[i, 0], bwv[i, 1])) < hinge_band * 1.15
         ]
         band_set = set(band_verts)
         pelvic_nbs = {i: set(j for j in adj[i] if j in band_set) for i in band_verts}
@@ -1134,12 +1133,6 @@ def apply_cleanup(config, out_vrm=None, out_glb=None, out_blend=None, report_pat
                     elif x < -0.008 * h_scale:
                         acc[hips_b if z >= crotch_z else ul_r_b] += acc[ul_l_b]
                         acc[ul_l_b] = 0.0
-                    z_h = _inguinal_hinge_z(x, y)
-                    if z < z_h - hinge_band * 0.85 and acc[hips_b] > 1e-5:
-                        cut = float(smootherstep(z_h - hinge_band * 0.85, z_h - hinge_band * 1.15, z))
-                        rm = acc[hips_b] * cut
-                        acc[hips_b] -= rm
-                        acc[ul_l_b if x >= 0 else ul_r_b] += rm
                     nd = dict(W[i])
                     for b in crotch_sub:
                         if acc[b] > 1e-5:
@@ -1244,10 +1237,10 @@ def apply_cleanup(config, out_vrm=None, out_glb=None, out_blend=None, report_pat
                     W[i][spine_b] = W[i].get(spine_b, 0.0) + rm
 
             z_h_post = _inguinal_hinge_z(x, bwv[i, 1])
-            thigh_floor = (crotch_z - 0.010 * h_scale) if bwv[i, 1] < float(hips_p.y) else (crotch_z - 0.024 * h_scale)
-            z_cut_post = max(z_h_post - 0.040 * h_scale, thigh_floor)
-            if z < z_cut_post + 0.008 * h_scale and hips_b in W[i]:
-                hp_lo = float(smootherstep(z_cut_post + 0.008 * h_scale, z_cut_post - 0.006 * h_scale, z))
+            z_fade_hi = z_h_post - hinge_band * 0.82
+            z_fade_lo = z_h_post - hinge_band * 1.42
+            if z < z_fade_hi and hips_b in W[i]:
+                hp_lo = float(smootherstep(z_fade_hi, z_fade_lo, z))
                 if hp_lo > 1e-4:
                     rm = W[i][hips_b] * hp_lo
                     W[i][hips_b] -= rm
