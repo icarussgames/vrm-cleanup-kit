@@ -1073,10 +1073,10 @@ def apply_cleanup(config, out_vrm=None, out_glb=None, out_blend=None, report_pat
             z_h = _inguinal_hinge_z(x, y)
             w_hips_raw = float(smootherstep(z_h - hinge_band, z_h + hinge_band, z))
             mid_bridge = (
-                float(smootherstep(0.024 * h_scale, 0.005 * h_scale, ax))
-                * float(smootherstep(crotch_z - 0.012 * h_scale, crotch_z + 0.022 * h_scale, z))
+                float(smootherstep(0.026 * h_scale, 0.005 * h_scale, ax))
+                * float(smootherstep(crotch_z - 0.022 * h_scale, crotch_z + 0.028 * h_scale, z))
             )
-            w_h = max(w_hips_raw, mid_bridge * 0.90)
+            w_h = max(w_hips_raw, mid_bridge * 0.80)
             w_l = max(0.0, 1.0 - w_h)
             nd = dict(W[i])
             for b in crotch_sub:
@@ -1144,19 +1144,33 @@ def apply_cleanup(config, out_vrm=None, out_glb=None, out_blend=None, report_pat
                     W[i] = d
         report["steps"]["crotch"] = {"enabled": True, "affectedVerts": len(pelvic_verts), "bandVerts": len(band_verts), "crotchZ": round(crotch_z, 4), "iterations": c_iters}
 
-    # Clean neck shoulder weights
+    # Clean neck shoulder weights with smooth radial C² blend (no rectangular step at |x|=7.7 cm!)
     if cfg("neck", "cleanShoulderWeights") and neck_p and head_p:
         z_nk_lo, z_nk_hi = float(neck_p.z) - 0.055 * h_scale, float(head_p.z) + 0.06 * h_scale
         nk_cleaned = 0
         for i in range(len(W)):
             x, _, z = bwv[i]
-            if z_nk_lo < z < z_nk_hi and abs(x) < 0.072 * h_scale:
-                t_un = float(smootherstep(z_nk_lo, float(neck_p.z), z))
-                t_nh = float(smootherstep(float(neck_p.z), float(head_p.z) + 0.015 * h_scale, z))
-                w_uc = 1.0 - t_un
-                w_hd = t_un * (0.72 * t_nh)
-                W[i] = {uch_b: w_uc, neck_b: max(0.0, 1.0 - w_uc - w_hd), head_b: w_hd}
-                nk_cleaned += 1
+            ax = abs(x)
+            if z < z_nk_lo - 0.020 * h_scale or z > z_nk_hi or ax > 0.095 * h_scale:
+                continue
+            alpha_x = float(smootherstep(0.090 * h_scale, 0.052 * h_scale, ax))
+            alpha_z = float(smootherstep(z_nk_lo - 0.018 * h_scale, z_nk_lo + 0.020 * h_scale, z))
+            alpha = alpha_x * alpha_z
+            if alpha <= 1e-4:
+                continue
+            t_un = float(smootherstep(z_nk_lo, float(neck_p.z), z))
+            t_nh = float(smootherstep(float(neck_p.z), float(head_p.z) + 0.015 * h_scale, z))
+            w_uc = 1.0 - t_un
+            w_hd = t_un * (0.72 * t_nh)
+            tgt = {uch_b: w_uc, neck_b: max(0.0, 1.0 - w_uc - w_hd), head_b: w_hd}
+            bl = defaultdict(float)
+            for k, v in W[i].items():
+                bl[k] += v * (1.0 - alpha)
+            for k, v in tgt.items():
+                if v > 1e-5:
+                    bl[k] += v * alpha
+            W[i] = dict(bl)
+            nk_cleaned += 1
         report["steps"]["neckCleanWeights"] = {"cleanedVerts": nk_cleaned}
 
     # 2-hop topological cross-shell harmonization + final anatomical zero-bleed guards + coincident seam lock
@@ -1248,6 +1262,237 @@ def apply_cleanup(config, out_vrm=None, out_glb=None, out_blend=None, report_pat
                         W[i].pop(hips_b, None)
                     tgt_leg = ul_l_b if x >= 0 else ul_r_b
                     W[i][tgt_leg] = W[i].get(tgt_leg, 0.0) + rm
+
+    # Distal Joint Polish: Wrists (lower_arm<->hand), Neck collar, Foot<->Toes, & Inner Crotch Fork
+    wrist_verts_tot = 0
+    for side in ("L", "R"):
+        la_b, hd_b = bn(f"lower_arm.{side}"), bn(f"hand.{side}")
+        hp_w = bone_world(arm, bmap, f"hand.{side}")
+        ep_w = bone_world(arm, bmap, f"lower_arm.{side}")
+        if not (hp_w and ep_w):
+            continue
+        arm_dir = (hp_w - ep_w)
+        if arm_dir.length < 1e-4:
+            continue
+        arm_dir = np.array(arm_dir.normalized(), dtype=np.float64)
+        hp_np = np.array(hp_w, dtype=np.float64)
+        w_band = []
+        for i in range(len(W)):
+            S = W[i].get(la_b, 0.0) + W[i].get(hd_b, 0.0)
+            if S < 1e-4:
+                continue
+            s_proj = float(np.dot(bwv[i] - hp_np, arm_dir))
+            if s_proj > 0.038 * h_scale:
+                continue
+            w_alpha = float(smootherstep(0.038 * h_scale, 0.022 * h_scale, s_proj))
+            if w_alpha <= 1e-4:
+                continue
+            t_hand = float(smootherstep(-0.035 * h_scale, 0.020 * h_scale, s_proj))
+            cur_h = W[i].get(hd_b, 0.0) / S
+            new_h = cur_h * (1.0 - w_alpha) + t_hand * w_alpha
+            new_l = max(0.0, 1.0 - new_h)
+            nd = dict(W[i])
+            if new_h * S > 1e-5: nd[hd_b] = new_h * S
+            else: nd.pop(hd_b, None)
+            if new_l * S > 1e-5: nd[la_b] = new_l * S
+            else: nd.pop(la_b, None)
+            W[i] = nd
+            if s_proj >= -0.050 * h_scale:
+                w_band.append(i)
+        w_set = set(w_band)
+        for _ in range(3):
+            W_upd = {}
+            for i in w_band:
+                if _is_finger_vert(W[i]):
+                    continue
+                nbs = [j for j in adj[i] if j in w_set and not _is_finger_vert(W[j])]
+                if not nbs:
+                    continue
+                S = W[i].get(la_b, 0.0) + W[i].get(hd_b, 0.0)
+                if S < 1e-4:
+                    continue
+                acc_h = (W[i].get(hd_b, 0.0) / S) * 0.50
+                cnt = 0
+                for j in nbs:
+                    Sj = W[j].get(la_b, 0.0) + W[j].get(hd_b, 0.0)
+                    if Sj > 1e-4:
+                        acc_h += (W[j].get(hd_b, 0.0) / Sj) * 0.50 / len(nbs)
+                        cnt += 1
+                if cnt == 0:
+                    continue
+                nd = dict(W[i])
+                nh, nl = min(1.0, max(0.0, acc_h)) * S, max(0.0, 1.0 - min(1.0, max(0.0, acc_h))) * S
+                if nh > 1e-5: nd[hd_b] = nh
+                else: nd.pop(hd_b, None)
+                if nl > 1e-5: nd[la_b] = nl
+                else: nd.pop(la_b, None)
+                W_upd[i] = nd
+            for i, d in W_upd.items():
+                W[i] = d
+        wrist_verts_tot += len(w_band)
+
+    collar_verts = []
+    if neck_p:
+        z_nk_base_c = float(neck_p.z) - 0.055 * h_scale
+        collar_verts = [
+            i for i in range(len(W))
+            if (z_nk_base_c - 0.025 * h_scale) < bwv[i, 2] < (float(neck_p.z) + 0.04 * h_scale)
+            and abs(bwv[i, 0]) < 0.095 * h_scale
+        ]
+        collar_set = set(collar_verts)
+        for _ in range(3):
+            W_upd = {}
+            for i in collar_verts:
+                nbs = [j for j in adj[i] if j in collar_set]
+                if not nbs:
+                    continue
+                acc = defaultdict(float)
+                for k, v in W[i].items():
+                    acc[k] += v * 0.50
+                inv = 0.50 / len(nbs)
+                for j in nbs:
+                    for k, v in W[j].items():
+                        acc[k] += v * inv
+                ax = abs(bwv[i, 0])
+                if ax > 0.086 * h_scale:
+                    leaked = acc.pop(neck_b, 0.0) + acc.pop(head_b, 0.0)
+                    if leaked > 1e-5:
+                        acc[uch_b] += leaked
+                if ax < 0.064 * h_scale and bwv[i, 2] > float(neck_p.z) - 0.025 * h_scale:
+                    leaked_s = sum(acc.pop(b, 0.0) for b in (sh_l_b, sh_r_b, ua_l_b, ua_r_b))
+                    if leaked_s > 1e-5:
+                        acc[neck_b] += leaked_s
+                W_upd[i] = dict(acc)
+            for i, d in W_upd.items():
+                W[i] = d
+
+    foot_verts_tot = 0
+    for side, sgn in (("L", +1), ("R", -1)):
+        ft_b = bn(f"foot.{side}")
+        toes_b = next((b.name for b in arm.data.bones if "toe" in b.name.lower() and (b.name.endswith(f".{side}") or b.name.endswith(f"_{side}") or (side == "L" and "left" in b.name.lower()) or (side == "R" and "right" in b.name.lower()))), None)
+        if not toes_b:
+            continue
+        ft_p = bone_world(arm, bmap, f"foot.{side}")
+        tb_obj = arm.data.bones.get(toes_b)
+        to_p = (arm.matrix_world @ tb_obj.head_local) if tb_obj else None
+        to_tail = (arm.matrix_world @ tb_obj.tail_local) if tb_obj else None
+        if not (ft_p and to_p):
+            continue
+        fwd_xy = Vector((to_tail.x - to_p.x, to_tail.y - to_p.y, 0.0)) if to_tail else Vector((0.0, 0.0, 0.0))
+        if fwd_xy.length < 1e-4:
+            fwd_xy = Vector((to_p.x - ft_p.x, to_p.y - ft_p.y, 0.0))
+        if fwd_xy.length < 1e-4:
+            continue
+        fwd_xy.normalize()
+        ft_band = []
+        d_toe_map = {}
+        z_toe_max = float(to_p.z) + 0.060 * h_scale
+        z_toe_full = float(to_p.z) + 0.024 * h_scale
+        for i in range(len(W)):
+            if bwv[i, 0] * sgn < 0.0:
+                continue
+            S = W[i].get(ft_b, 0.0) + W[i].get(toes_b, 0.0)
+            if S < 1e-4:
+                continue
+            d_toe = (bwv[i, 0] - float(to_p.x)) * fwd_xy.x + (bwv[i, 1] - float(to_p.y)) * fwd_xy.y
+            d_toe_map[i] = d_toe
+            z_mask = float(smootherstep(z_toe_max, z_toe_full, bwv[i, 2]))
+            t_toe = float(smootherstep(-0.036 * h_scale, 0.042 * h_scale, d_toe)) * z_mask
+            nd = dict(W[i])
+            if t_toe * S > 1e-5: nd[toes_b] = t_toe * S
+            else: nd.pop(toes_b, None)
+            if (1.0 - t_toe) * S > 1e-5: nd[ft_b] = (1.0 - t_toe) * S
+            else: nd.pop(ft_b, None)
+            W[i] = nd
+            foot_verts_tot += 1
+            if -0.042 * h_scale <= d_toe <= 0.056 * h_scale and bwv[i, 2] <= z_toe_max + 0.015 * h_scale:
+                ft_band.append(i)
+        ft_set = set(ft_band)
+        for _ in range(2):
+            W_upd = {}
+            for i in ft_band:
+                if d_toe_map[i] < -0.036 * h_scale or bwv[i, 2] > z_toe_max:
+                    continue
+                nbs = [j for j in adj[i] if j in ft_set]
+                if not nbs:
+                    continue
+                S = W[i].get(ft_b, 0.0) + W[i].get(toes_b, 0.0)
+                if S < 1e-4:
+                    continue
+                acc_t = (W[i].get(toes_b, 0.0) / S) * 0.50
+                cnt = 0
+                for j in nbs:
+                    Sj = W[j].get(ft_b, 0.0) + W[j].get(toes_b, 0.0)
+                    if Sj > 1e-4:
+                        acc_t += (W[j].get(toes_b, 0.0) / Sj) * 0.50 / len(nbs)
+                        cnt += 1
+                if cnt == 0:
+                    continue
+                z_mask = float(smootherstep(z_toe_max, z_toe_full, bwv[i, 2]))
+                nt = min(1.0, max(0.0, acc_t * z_mask)) * S
+                nf = max(0.0, S - nt)
+                nd = dict(W[i])
+                if nt > 1e-5: nd[toes_b] = nt
+                else: nd.pop(toes_b, None)
+                if nf > 1e-5: nd[ft_b] = nf
+                else: nd.pop(ft_b, None)
+                W_upd[i] = nd
+            for i, d in W_upd.items():
+                W[i] = d
+
+    fork_verts = []
+    if hips_p:
+        fork_verts = [
+            i for i in range(len(W))
+            if abs(bwv[i, 0]) < 0.042 * h_scale
+            and (crotch_z - 0.055 * h_scale) < bwv[i, 2] < (crotch_z + 0.035 * h_scale)
+        ]
+        fork_set = set(fork_verts)
+        for _ in range(3):
+            W_upd = {}
+            for i in fork_verts:
+                nbs = [j for j in adj[i] if j in fork_set]
+                if not nbs:
+                    continue
+                S = W[i].get(hips_b, 0.0) + W[i].get(ul_l_b, 0.0) + W[i].get(ul_r_b, 0.0)
+                if S < 1e-4:
+                    continue
+                acc = {b: W[i].get(b, 0.0) * 0.50 for b in (hips_b, ul_l_b, ul_r_b)}
+                inv = 0.50 / len(nbs)
+                for j in nbs:
+                    Sj = W[j].get(hips_b, 0.0) + W[j].get(ul_l_b, 0.0) + W[j].get(ul_r_b, 0.0)
+                    if Sj < 1e-4:
+                        continue
+                    for b in (hips_b, ul_l_b, ul_r_b):
+                        acc[b] += (W[j].get(b, 0.0) / Sj) * S * inv
+                x, y, z = bwv[i]
+                if x > 0.008 * h_scale:
+                    acc[hips_b if z >= crotch_z else ul_l_b] += acc[ul_r_b]
+                    acc[ul_r_b] = 0.0
+                elif x < -0.008 * h_scale:
+                    acc[hips_b if z >= crotch_z else ul_r_b] += acc[ul_l_b]
+                    acc[ul_l_b] = 0.0
+                is_front_f = y < float(hips_p.y)
+                z_lim_hi = crotch_z + (0.004 if is_front_f else -0.012) * h_scale
+                z_lim_lo = crotch_z - (0.024 if is_front_f else 0.040) * h_scale
+                if z < z_lim_hi and acc[hips_b] > 1e-5:
+                    rm = acc[hips_b] * float(smootherstep(z_lim_hi, z_lim_lo, z))
+                    acc[hips_b] -= rm
+                    acc[ul_l_b if x >= 0 else ul_r_b] += rm
+                nd = dict(W[i])
+                for b in (hips_b, ul_l_b, ul_r_b):
+                    if acc[b] > 1e-5: nd[b] = acc[b]
+                    else: nd.pop(b, None)
+                W_upd[i] = nd
+            for i, d in W_upd.items():
+                W[i] = d
+
+    report["steps"]["distalPolish"] = {
+        "wristVerts": wrist_verts_tot,
+        "collarVerts": len(collar_verts),
+        "footToesVerts": foot_verts_tot,
+        "crotchForkVerts": len(fork_verts),
+    }
 
     seam_tol = float(cfg("topology", "coincidentSeamLockMm")) / 1000.0
     locked_pre = lock_coincident_seams(bwv, W, tol_m=seam_tol, fallback_bone=hips_b)
