@@ -824,14 +824,15 @@ def apply_cleanup(config, out_vrm=None, out_glb=None, out_blend=None, report_pat
         b_x_mid = 0.5 * (abs(lm["bustApex"]["L"][0]) + abs(lm["bustApex"]["R"][0]))
         b_y = min(lm["bustApex"]["L"][1], lm["bustApex"]["R"][1])
         b_z = 0.5 * (lm["bustApex"]["L"][2] + lm["bustApex"]["R"][2])
-        b_z_top = b_z + 0.072 * h_scale
+        b_z_top = max(b_z + 0.072 * h_scale, joint_z - 0.016 * h_scale)
+        front_full_y = max(b_y + 0.055 * h_scale, y_chest_ref - 0.032 * h_scale)
         sh_arm_bones = (sh_l_b, sh_r_b, ua_l_b, ua_r_b)
 
         def bust_exclusion(x, y, z):
             if not bust_guard:
                 return 0.0
             ax = abs(x)
-            front_g = float(smootherstep(y_chest_ref - 0.005 * h_scale, b_y + 0.055 * h_scale, y))
+            front_g = float(smootherstep(y_chest_ref - 0.005 * h_scale, front_full_y, y))
             lat_outer = max(b_x_mid + 0.058 * h_scale, min(joint_x_l, joint_x_r) * 0.94)
             lat_g = float(smootherstep(lat_outer + 0.028 * h_scale, lat_outer - 0.014 * h_scale, ax))
             z_g = float(smootherstep(b_z - 0.115 * h_scale, b_z - 0.065 * h_scale, z)) * float(smootherstep(b_z_top + 0.030 * h_scale, b_z_top - 0.012 * h_scale, z))
@@ -1358,8 +1359,18 @@ def apply_cleanup(config, out_vrm=None, out_glb=None, out_blend=None, report_pat
                     leaked = acc.pop(neck_b, 0.0) + acc.pop(head_b, 0.0)
                     if leaked > 1e-5:
                         acc[uch_b] += leaked
-                if ax < 0.064 * h_scale and bwv[i, 2] > float(neck_p.z) - 0.025 * h_scale:
-                    leaked_s = sum(acc.pop(b, 0.0) for b in (sh_l_b, sh_r_b, ua_l_b, ua_r_b))
+                r_nk = math.hypot(bwv[i, 0] - float(neck_p.x), bwv[i, 1] - float(neck_p.y))
+                if r_nk < 0.076 * h_scale and bwv[i, 2] > float(neck_p.z) - 0.025 * h_scale:
+                    rm_s = float(smootherstep(0.076 * h_scale, 0.068 * h_scale, r_nk))
+                    leaked_s = 0.0
+                    for b in (sh_l_b, sh_r_b, ua_l_b, ua_r_b):
+                        wb = acc.get(b, 0.0)
+                        if wb > 1e-5:
+                            rm = wb * rm_s
+                            acc[b] = wb - rm
+                            if acc[b] <= 1e-5:
+                                acc.pop(b, None)
+                            leaked_s += rm
                     if leaked_s > 1e-5:
                         acc[neck_b] += leaked_s
                 W_upd[i] = dict(acc)
@@ -1772,7 +1783,72 @@ def apply_cleanup(config, out_vrm=None, out_glb=None, out_blend=None, report_pat
                         ub_img.pixels.foreach_set(ub_px.ravel())
                         ub_img.update(); ub_img.pack()
                         de_after = float(np.linalg.norm(np.median(srgb_to_lab(new_rgb)[clean_b], axis=0) - target_lab))
-                        report["steps"]["skinMatch"] = {"enabled": True, "dEBefore": round(de_before, 2), "dEAfter": round(de_after, 2), "matchedPx": int(clean_b.sum())}
+                        extra_mats = []
+                        seen_imgs = {head_img, ub_img}
+                        for mi in range(len(body.data.materials)):
+                            if mi == ub_mi:
+                                continue
+                            m_img = find_basecolor_image(body, mi)
+                            if not m_img or m_img in seen_imgs:
+                                continue
+                            seen_imgs.add(m_img)
+                            MW, MH = m_img.size[0], m_img.size[1]
+                            m_tris = [[b_uv[li].uv[:] for li in tri.loops] for tri in body.data.loop_triangles if tri.material_index == mi]
+                            if not m_tris:
+                                continue
+                            m_mask = rasterize_tris_mask(m_tris, MW, MH)
+                            if not np.any(m_mask):
+                                continue
+                            m_px = np.array(m_img.pixels[:], dtype=np.float32).reshape(MH, MW, 4)
+                            m_rgb = m_px[:, :, :3].copy()
+                            m_prgb = m_rgb[m_mask]
+                            m_plab = srgb_to_lab(m_prgb)
+                            mcmax, mcmin = m_prgb.max(axis=1), m_prgb.min(axis=1)
+                            msat = np.where(mcmax > 1e-5, (mcmax - mcmin) / np.maximum(mcmax, 1e-5), 0.0)
+                            mab_dist = np.sqrt((m_plab[:, 1] - target_lab[1]) ** 2 + (m_plab[:, 2] - target_lab[2]) ** 2)
+                            mw_skin = (
+                                smootherstep(0.085, 0.145, msat)
+                                * (1.0 - smootherstep(0.42, 0.55, msat))
+                                * (1.0 - smootherstep(10.0, 19.0, mab_dist))
+                                * smootherstep(35.0, 50.0, m_plab[:, 0])
+                                * (1.0 - smootherstep(91.0, 96.0, m_plab[:, 0]))
+                            )
+                            m_clean = mw_skin > 0.75
+                            if int(m_clean.sum()) <= 250:
+                                continue
+                            m_hi_guard = 1.0 - 0.45 * smootherstep(85.0, 95.0, m_plab[:, 0])
+                            m_new_lab = m_plab.copy()
+                            m_new_lab[:, 0] += mw_skin * delta[0] * m_hi_guard
+                            m_new_lab[:, 1] += mw_skin * delta[1]
+                            m_new_lab[:, 2] += mw_skin * delta[2]
+                            if grain_amp > 1e-3:
+                                rng_m = np.random.default_rng(43 + mi)
+                                nm = len(m_plab)
+                                m_new_lab[:, 0] += mw_skin * rng_m.normal(0.0, grain_amp, nm)
+                                m_new_lab[:, 1] += mw_skin * rng_m.normal(0.0, grain_amp * 0.28, nm)
+                                m_new_lab[:, 2] += mw_skin * rng_m.normal(0.0, grain_amp * 0.28, nm)
+                            m_new_rgb = lab_to_srgb(m_new_lab)
+                            m_rgb[m_mask] = m_new_rgb
+                            m_edited = np.zeros((MH, MW), dtype=bool)
+                            m_edited[m_mask] = mw_skin > 0.05
+                            if dil_px > 0:
+                                m_rgb = dilate_into_margins(m_rgb, m_edited, m_mask, iters=dil_px)
+                            m_px[:, :, :3] = np.clip(m_rgb, 0.0, 1.0)
+                            m_img.pixels.foreach_set(m_px.ravel())
+                            m_img.update(); m_img.pack()
+                            m_after = np.median(srgb_to_lab(m_new_rgb)[m_clean], axis=0)
+                            extra_mats.append({
+                                "image": m_img.name,
+                                "matchedPx": int(m_clean.sum()),
+                                "dEAfter": round(float(np.linalg.norm(m_after - target_lab)), 2),
+                            })
+                        report["steps"]["skinMatch"] = {
+                            "enabled": True,
+                            "dEBefore": round(de_before, 2),
+                            "dEAfter": round(de_after, 2),
+                            "matchedPx": int(clean_b.sum()),
+                            "extraMaterials": extra_mats,
+                        }
 
     # Stage 2.6: Floor Alignment (minZ = 0.00000) & Optional Canonical Height Scale
     scale_factor = 1.0
