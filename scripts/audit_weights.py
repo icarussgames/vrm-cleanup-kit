@@ -125,6 +125,25 @@ def run_audit(arm, body, head, hair, all_meshes, bmap):
     lateral_shoulder_mask = (ax > 0.090 * hs) & (z < float(neck_v.z) + 0.04 * hs)
     below_collar_mask = z < float(uch_v.z) - 0.035 * hs
 
+    ulL_v = _bv("upper_leg.L", (0.09 * hs, 0.0, height * 0.50))
+    ulR_v = _bv("upper_leg.R", (-0.09 * hs, 0.0, height * 0.50))
+    hip_j_z = 0.5 * (float(ulL_v.z) + float(ulR_v.z))
+    crotch_z = hip_j_z - 0.072 * hs
+    mid_slices = []
+    for z_probe in np.linspace(hip_j_z, hip_j_z - 0.16 * hs, 25):
+        cnt = int(np.sum((np.abs(z - z_probe) < 0.008 * hs) & (ax < 0.016 * hs)))
+        mid_slices.append((float(z_probe), cnt))
+    max_mid = max((c for _, c in mid_slices), default=0)
+    if max_mid >= 20:
+        th_c = max(12, int(max_mid * 0.08))
+        last_dense = crotch_z
+        for zp, cnt in mid_slices:
+            if cnt >= th_c:
+                last_dense = zp
+            elif zp < last_dense - 0.015 * hs:
+                break
+        crotch_z = last_dense
+
     mid_thigh_z = 0.5 * (float(hips_v.z) + float(kneeL_v.z))
 
     checks = []
@@ -181,7 +200,9 @@ def run_audit(arm, body, head, hair, all_meshes, bmap):
 
     # Pelvis & Legs bleed
     hips_b = bmap.get("hips")
+    hips_upper_thigh_mask = np.where(y < float(hips_v.y), z < crotch_z - 0.015 * hs, z < crotch_z - 0.032 * hs)
     add_check("hips_above_chest", "warning", "hips bleed above chest level", _metric(W, hips_b, z > float(chest_v.z) + 0.02 * hs, 0.05))
+    add_check("hips_on_upper_thigh", "critical", "hips bleed down onto free upper thigh shaft", _metric(W, hips_b, hips_upper_thigh_mask, 0.05))
     add_check("hips_below_mid_thigh", "warning", "hips bleed below mid-thigh", _metric(W, hips_b, z < mid_thigh_z - 0.05 * hs, 0.05))
 
     for side, sgn in (("L", +1), ("R", -1)):

@@ -1024,49 +1024,122 @@ def apply_cleanup(config, out_vrm=None, out_glb=None, out_blend=None, report_pat
                     W[i] = d
         report["steps"]["waist"] = {"enabled": True, "affectedVerts": len(waist_verts), "beltZ": round(belt_z, 4)}
 
-    # Stage 2.3a: Coupled Crotch Smoothing
+    # Stage 2.3a: Continuous C² Inguinal Hips <-> Upper-Leg Field + Coupled Crotch Smoothing
+    ul_l_p = bone_world(arm, bmap, "upper_leg.L")
+    ul_r_p = bone_world(arm, bmap, "upper_leg.R")
+    hip_j_z = 0.5 * (float(ul_l_p.z) + float(ul_r_p.z)) if (ul_l_p and ul_r_p) else ((float(hips_p.z) - 0.04 * h_scale) if hips_p else 0.9)
+    crotch_z = hip_j_z - 0.072 * h_scale
+    if hips_p:
+        mid_slices = []
+        for z_probe in np.linspace(hip_j_z, hip_j_z - 0.16 * h_scale, 25):
+            cnt = int(np.sum((np.abs(bwv[:, 2] - z_probe) < 0.008 * h_scale) & (np.abs(bwv[:, 0]) < 0.016 * h_scale)))
+            mid_slices.append((float(z_probe), cnt))
+        max_mid = max((c for _, c in mid_slices), default=0)
+        if max_mid >= 20:
+            thresh = max(12, int(max_mid * 0.08))
+            last_dense = crotch_z
+            for zp, cnt in mid_slices:
+                if cnt >= thresh:
+                    last_dense = zp
+                elif zp < last_dense - 0.015 * h_scale:
+                    break
+            crotch_z = last_dense
+
+    def _inguinal_hinge_z(x, y):
+        ax = abs(x)
+        hy = float(hips_p.y) if hips_p else 0.0
+        front_t = float(smootherstep(hy + 0.035 * h_scale, hy - 0.035 * h_scale, y))
+        z_front = crotch_z + 0.022 * h_scale + 0.44 * max(0.0, ax - 0.016 * h_scale)
+        z_back = crotch_z + 0.014 * h_scale + 0.24 * max(0.0, ax - 0.022 * h_scale)
+        return front_t * z_front + (1.0 - front_t) * z_back
+
     if cfg("crotch", "enabled") and hips_p:
-        c_iters = int(cfg("crotch", "iterations"))
+        c_iters = min(6, max(2, int(cfg("crotch", "iterations")) // 3))
         weld_m = float(cfg("crotch", "weldMm")) / 1000.0
-        z_cr_lo, z_cr_hi = float(hips_p.z) - 0.28 * h_scale, float(hips_p.z) + 0.04 * h_scale
-        pelvic_verts = [i for i in range(len(W)) if z_cr_lo < bwv[i, 2] < z_cr_hi and abs(bwv[i, 0]) < 0.22 * h_scale]
-        pelvic_set = set(pelvic_verts)
-        pelvic_nbs = {i: set(j for j in adj[i] if j in pelvic_set) for i in pelvic_verts}
-        if pelvic_verts:
-            p_pts = bwv[pelvic_verts]
-            for va in pelvic_verts:
+        hinge_band = 0.042 * h_scale
+        z_cr_lo, z_cr_hi = crotch_z - 0.18 * h_scale, float(hips_p.z) + 0.05 * h_scale
+        pelvic_verts = []
+        crotch_sub = (hips_b, ul_l_b, ul_r_b)
+        for i in range(len(W)):
+            x, y, z = bwv[i]
+            ax = abs(x)
+            if z < z_cr_lo or z > z_cr_hi or ax > 0.24 * h_scale:
+                continue
+            S = sum(W[i].get(b, 0.0) for b in crotch_sub)
+            if S < 1e-4:
+                continue
+            pelvic_verts.append(i)
+            z_h = _inguinal_hinge_z(x, y)
+            w_hips_raw = float(smootherstep(z_h - hinge_band, z_h + hinge_band, z))
+            mid_bridge = (
+                float(smootherstep(0.024 * h_scale, 0.005 * h_scale, ax))
+                * float(smootherstep(crotch_z - 0.010 * h_scale, crotch_z + 0.018 * h_scale, z))
+            )
+            w_h = max(w_hips_raw, mid_bridge * 0.92)
+            thigh_cut = float(smootherstep(z_h - hinge_band * 0.95, z_h - hinge_band * 1.15, z))
+            w_h *= (1.0 - thigh_cut)
+            w_l = max(0.0, 1.0 - w_h)
+            nd = dict(W[i])
+            for b in crotch_sub:
+                nd.pop(b, None)
+            if w_h * S > 1e-5:
+                nd[hips_b] = w_h * S
+            if w_l * S > 1e-5:
+                if x > 0.005 * h_scale:
+                    nd[ul_l_b] = w_l * S
+                elif x < -0.005 * h_scale:
+                    nd[ul_r_b] = w_l * S
+                else:
+                    nd[ul_l_b] = 0.5 * w_l * S
+                    nd[ul_r_b] = 0.5 * w_l * S
+            W[i] = nd
+
+        band_verts = [
+            i for i in pelvic_verts
+            if abs(bwv[i, 2] - _inguinal_hinge_z(bwv[i, 0], bwv[i, 1])) < hinge_band * 1.35
+        ]
+        band_set = set(band_verts)
+        pelvic_nbs = {i: set(j for j in adj[i] if j in band_set) for i in band_verts}
+        if band_verts:
+            p_pts = bwv[band_verts]
+            for va in band_verts:
                 ca = comp_of[va]
                 d2 = ((p_pts - bwv[va]) ** 2).sum(axis=1)
                 for idx_b in np.where((d2 > 0) & (d2 < weld_m ** 2))[0]:
-                    vb = pelvic_verts[int(idx_b)]
+                    vb = band_verts[int(idx_b)]
                     if comp_of[vb] != ca:
                         pelvic_nbs[va].add(vb)
                         pelvic_nbs[vb].add(va)
-            crotch_sub = (hips_b, ul_l_b, ul_r_b)
             for _ in range(c_iters):
                 W_upd = {}
-                for i in pelvic_verts:
+                for i in band_verts:
                     nbs = pelvic_nbs[i]
                     if not nbs:
                         continue
                     S = sum(W[i].get(b, 0.0) for b in crotch_sub)
                     if S < 1e-4:
                         continue
-                    acc = {b: W[i].get(b, 0.0) * 0.45 for b in crotch_sub}
-                    inv = 0.55 / len(nbs)
+                    acc = {b: W[i].get(b, 0.0) * 0.55 for b in crotch_sub}
+                    inv = 0.45 / len(nbs)
                     for j in nbs:
                         Sj = sum(W[j].get(b, 0.0) for b in crotch_sub)
                         if Sj < 1e-4:
                             continue
                         for b in crotch_sub:
                             acc[b] += (W[j].get(b, 0.0) / Sj) * S * inv
-                    x = bwv[i, 0]
+                    x, y, z = bwv[i]
                     if x > 0.008 * h_scale:
-                        acc[hips_b] += acc[ul_r_b]
+                        acc[hips_b if z >= crotch_z else ul_l_b] += acc[ul_r_b]
                         acc[ul_r_b] = 0.0
                     elif x < -0.008 * h_scale:
-                        acc[hips_b] += acc[ul_l_b]
+                        acc[hips_b if z >= crotch_z else ul_r_b] += acc[ul_l_b]
                         acc[ul_l_b] = 0.0
+                    z_h = _inguinal_hinge_z(x, y)
+                    if z < z_h - hinge_band * 0.85 and acc[hips_b] > 1e-5:
+                        cut = float(smootherstep(z_h - hinge_band * 0.85, z_h - hinge_band * 1.15, z))
+                        rm = acc[hips_b] * cut
+                        acc[hips_b] -= rm
+                        acc[ul_l_b if x >= 0 else ul_r_b] += rm
                     nd = dict(W[i])
                     for b in crotch_sub:
                         if acc[b] > 1e-5:
@@ -1076,7 +1149,7 @@ def apply_cleanup(config, out_vrm=None, out_glb=None, out_blend=None, report_pat
                     W_upd[i] = nd
                 for i, d in W_upd.items():
                     W[i] = d
-        report["steps"]["crotch"] = {"enabled": True, "affectedVerts": len(pelvic_verts), "iterations": c_iters}
+        report["steps"]["crotch"] = {"enabled": True, "affectedVerts": len(pelvic_verts), "bandVerts": len(band_verts), "crotchZ": round(crotch_z, 4), "iterations": c_iters}
 
     # Clean neck shoulder weights
     if cfg("neck", "cleanShoulderWeights") and neck_p and head_p:
@@ -1155,9 +1228,11 @@ def apply_cleanup(config, out_vrm=None, out_glb=None, out_blend=None, report_pat
                         W[i][hips_b] = W[i].get(hips_b, 0.0) + leaked_leg
 
             if x > 0.008 * h_scale and ul_r_b in W[i]:
-                W[i][hips_b] = W[i].get(hips_b, 0.0) + W[i].pop(ul_r_b)
+                tgt_m = hips_b if z >= crotch_z else ul_l_b
+                W[i][tgt_m] = W[i].get(tgt_m, 0.0) + W[i].pop(ul_r_b)
             elif x < -0.008 * h_scale and ul_l_b in W[i]:
-                W[i][hips_b] = W[i].get(hips_b, 0.0) + W[i].pop(ul_l_b)
+                tgt_m = hips_b if z >= crotch_z else ul_r_b
+                W[i][tgt_m] = W[i].get(tgt_m, 0.0) + W[i].pop(ul_l_b)
 
             if z > z_chest_lim - 0.015 * h_scale and hips_b in W[i]:
                 hp_hi = float(smootherstep(z_chest_lim - 0.015 * h_scale, z_chest_lim + 0.015 * h_scale, z))
@@ -1168,8 +1243,11 @@ def apply_cleanup(config, out_vrm=None, out_glb=None, out_blend=None, report_pat
                         W[i].pop(hips_b, None)
                     W[i][spine_b] = W[i].get(spine_b, 0.0) + rm
 
-            if z < float(hips_p.z) - 0.28 * h_scale and hips_b in W[i]:
-                hp_lo = float(smootherstep(float(hips_p.z) - 0.28 * h_scale, float(hips_p.z) - 0.34 * h_scale, z))
+            z_h_post = _inguinal_hinge_z(x, bwv[i, 1])
+            thigh_floor = (crotch_z - 0.010 * h_scale) if bwv[i, 1] < float(hips_p.y) else (crotch_z - 0.024 * h_scale)
+            z_cut_post = max(z_h_post - 0.040 * h_scale, thigh_floor)
+            if z < z_cut_post + 0.008 * h_scale and hips_b in W[i]:
+                hp_lo = float(smootherstep(z_cut_post + 0.008 * h_scale, z_cut_post - 0.006 * h_scale, z))
                 if hp_lo > 1e-4:
                     rm = W[i][hips_b] * hp_lo
                     W[i][hips_b] -= rm
