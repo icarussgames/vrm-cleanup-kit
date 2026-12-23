@@ -198,9 +198,15 @@ def run_audit(arm, body, head, hair, all_meshes, bmap):
     add_check("neck_below_collar", "warning", "neck bleed below upperChest collar", _metric(W, neck_b, below_collar_mask, 0.05))
     add_check("head_low_on_body", "warning", "head bleed on Body below neck base", _metric(W, head_b, z < float(neck_v.z) - 0.015 * hs, 0.05))
 
-    # Pelvis & Legs bleed
+    # Pelvis & Legs bleed + front pubic triangle groin shear
     hips_b = bmap.get("hips")
     hips_upper_thigh_mask = np.where(y < float(hips_v.y), z < crotch_z - 0.025 * hs, z < crotch_z - 0.042 * hs)
+    front_pubis_mask = (
+        (np.abs(x - float(hips_v.x)) < 0.036 * hs)
+        & (y < float(hips_v.y) - 0.018 * hs)
+        & (z >= crotch_z + 0.020 * hs)
+        & (z <= hip_j_z + 0.015 * hs)
+    )
     add_check("hips_above_chest", "warning", "hips bleed above chest level", _metric(W, hips_b, z > float(chest_v.z) + 0.02 * hs, 0.05))
     add_check("hips_on_upper_thigh", "critical", "hips bleed down onto free upper thigh shaft", _metric(W, hips_b, hips_upper_thigh_mask, 0.05))
     add_check("hips_below_mid_thigh", "warning", "hips bleed below mid-thigh", _metric(W, hips_b, z < mid_thigh_z - 0.05 * hs, 0.05))
@@ -209,7 +215,9 @@ def run_audit(arm, body, head, hair, all_meshes, bmap):
         ul_b = bmap.get(f"upper_leg.{side}")
         ll_b = bmap.get(f"lower_leg.{side}")
         ft_b = bmap.get(f"foot.{side}")
-        add_check(f"upper_leg_{side}_cross_midline", "critical", f"upper_leg.{side} bleed across X=0 midline", _metric(W, ul_b, (x * sgn) < (-0.012 * hs), 0.05))
+        tol_mid = np.where(z < crotch_z - 0.005 * hs, 0.002 * hs, 0.012 * hs)
+        add_check(f"upper_leg_{side}_front_pubis", "critical", f"upper_leg.{side} bleed onto front pubic triangle (groin shear)", _metric(W, ul_b, front_pubis_mask, 0.25))
+        add_check(f"upper_leg_{side}_cross_midline", "critical", f"upper_leg.{side} bleed across X=0 midline", _metric(W, ul_b, ((x - float(hips_v.x)) * sgn) < -tol_mid, 0.05))
         add_check(f"upper_leg_{side}_above_pelvis", "critical", f"upper_leg.{side} bleed above pelvis crest", _metric(W, ul_b, z > float(hips_v.z) + 0.065 * hs, 0.05))
         add_check(f"lower_leg_{side}_above_midthigh", "warning", f"lower_leg.{side} bleed above mid-thigh", _metric(W, ll_b, z > mid_thigh_z + 0.03 * hs, 0.05))
         add_check(f"foot_{side}_above_ankle", "warning", f"foot.{side} bleed above ankle", _metric(W, ft_b, z > float(footL_v.z) + 0.14 * hs, 0.05))
