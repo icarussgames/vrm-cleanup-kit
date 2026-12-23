@@ -331,6 +331,74 @@ def weld_body_uv_splits(body, tol_m=0.00025):
     return {"mergedVerts": v_before - v_after, "boundaryBefore": b_before, "boundaryAfter": b_after}
 
 
+def refine_coarse_hip_crease(body, arm, bmap, h_scale=1.0, max_edge_m=0.015, passes=2):
+    """Locally subdivide overly coarse (>15mm) triangles in the hip-flexor/upper-thigh bend band."""
+    if body.data.shape_keys is not None:
+        return {"addedVerts": 0, "addedFaces": 0, "skipped": "hasShapeKeys"}
+    hips_p = bone_world(arm, bmap, "hips")
+    ul_l = bone_world(arm, bmap, "upper_leg.L")
+    ul_r = bone_world(arm, bmap, "upper_leg.R")
+    if not hips_p or not ul_l or not ul_r:
+        return {"addedVerts": 0, "addedFaces": 0}
+    hip_j_z = 0.5 * (float(ul_l.z) + float(ul_r.z))
+    cx = float(hips_p.x)
+    z_lo = hip_j_z - 0.19 * h_scale
+    z_hi = float(hips_p.z) + 0.03 * h_scale
+    ax_lim = 0.25 * h_scale
+    thresh = max_edge_m * h_scale
+    mw = body.matrix_world
+
+    bm = bmesh.new()
+    bm.from_mesh(body.data)
+    v_before = len(bm.verts)
+    f_before = len(bm.faces)
+    total_split = 0
+
+    for _ in range(max(1, passes)):
+        bm.verts.ensure_lookup_table()
+        bm.edges.ensure_lookup_table()
+        long_edges = []
+        for e in bm.edges:
+            p0 = mw @ e.verts[0].co
+            p1 = mw @ e.verts[1].co
+            zm = 0.5 * (p0.z + p1.z)
+            if zm < z_lo or zm > z_hi:
+                continue
+            xm = 0.5 * (p0.x + p1.x)
+            if abs(xm - cx) > ax_lim:
+                continue
+            if (p0 - p1).length > thresh:
+                long_edges.append(e)
+        if not long_edges:
+            break
+        total_split += len(long_edges)
+        bmesh.ops.subdivide_edges(
+            bm,
+            edges=long_edges,
+            cuts=1,
+            smooth=0.0,
+            use_grid_fill=True,
+            quad_corner_type="STRAIGHT_CUT",
+        )
+        ngons = [f for f in bm.faces if len(f.verts) > 4]
+        if ngons:
+            bmesh.ops.triangulate(bm, faces=ngons)
+
+    for f in bm.faces:
+        f.smooth = True
+    v_after = len(bm.verts)
+    f_after = len(bm.faces)
+    if v_after != v_before:
+        bm.to_mesh(body.data)
+        body.data.update()
+    bm.free()
+    return {
+        "splitEdges": total_split,
+        "addedVerts": v_after - v_before,
+        "addedFaces": f_after - f_before,
+    }
+
+
 def lock_coincident_seams(bwv, W, tol_m=0.002, fallback_bone="hips"):
     n = len(bwv)
     if n == 0 or tol_m <= 0:
@@ -784,6 +852,7 @@ def apply_cleanup(config, out_vrm=None, out_glb=None, out_blend=None, report_pat
     # UV islands reunite with the main mesh before pruning truly detached floating shards)
     weld_res = weld_body_uv_splits(body, tol_m=float(cfg("topology", "weldUvSplitsMm")) / 1000.0)
     pruned_micro = prune_micro_shards(body, max_verts=int(cfg("topology", "pruneMicroShardsMaxVerts")))
+    hip_refine_res = refine_coarse_hip_crease(body, arm, bmap, h_scale=h_scale) if cfg("crotch", "enabled") else {"addedVerts": 0, "addedFaces": 0}
 
     bwv = get_world_verts(body)
     comps, adj = get_comps(body)
@@ -793,7 +862,11 @@ def apply_cleanup(config, out_vrm=None, out_glb=None, out_blend=None, report_pat
     jumps_before = count_weight_jumps(body, bwv, W, arm, bmap)
     report = {
         "meshes": lm["meshes"],
-        "steps": {"microShardPrune": {"removedVerts": pruned_micro}, "uvSplitWeld": weld_res},
+        "steps": {
+            "microShardPrune": {"removedVerts": pruned_micro},
+            "uvSplitWeld": weld_res,
+            "hipCreaseRefine": hip_refine_res,
+        },
         "before": {"weightJumps": jumps_before, "height": lm["bounds"]["height"]},
     }
 
@@ -1051,10 +1124,10 @@ def apply_cleanup(config, out_vrm=None, out_glb=None, out_blend=None, report_pat
     def _inguinal_hinge_z(x, y):
         ax = abs(x - cx_hip)
         hy = float(hips_p.y) if hips_p else 0.0
-        front_t = float(smootherstep(hy + 0.045 * h_scale, hy - 0.045 * h_scale, y))
-        rise_f = max(0.088 * h_scale, (hip_j_z - crotch_z) + 0.020 * h_scale)
+        front_t = float(smootherstep(hy + 0.040 * h_scale, hy - 0.040 * h_scale, y))
+        rise_f = max(0.085 * h_scale, (hip_j_z - crotch_z) + 0.014 * h_scale)
         rise_b = max(0.060 * h_scale, (hip_j_z - crotch_z) - 0.006 * h_scale)
-        z_front = crotch_z - 0.012 * h_scale + rise_f * float(smootherstep(0.024 * h_scale, 0.145 * h_scale, ax))
+        z_front = crotch_z - 0.006 * h_scale + rise_f * float(smootherstep(0.024 * h_scale, 0.125 * h_scale, ax))
         z_back = crotch_z + 0.004 * h_scale + rise_b * float(smootherstep(0.024 * h_scale, 0.140 * h_scale, ax))
         return front_t * z_front + (1.0 - front_t) * z_back
 
@@ -1062,7 +1135,7 @@ def apply_cleanup(config, out_vrm=None, out_glb=None, out_blend=None, report_pat
         ax = abs(x - cx_hip)
         hy = float(hips_p.y) if hips_p else 0.0
         front_t = float(smootherstep(hy + 0.035 * h_scale, hy - 0.035 * h_scale, y))
-        b_front = (0.024 + 0.062 * float(smootherstep(0.032 * h_scale, 0.088 * h_scale, ax))) * h_scale
+        b_front = (0.024 + 0.022 * float(smootherstep(0.032 * h_scale, 0.095 * h_scale, ax))) * h_scale
         b_back = (0.042 + 0.034 * float(smootherstep(0.028 * h_scale, 0.090 * h_scale, ax))) * h_scale
         return front_t * b_front + (1.0 - front_t) * b_back
 
@@ -1085,7 +1158,7 @@ def apply_cleanup(config, out_vrm=None, out_glb=None, out_blend=None, report_pat
         hy = float(hips_p.y) if hips_p else 0.0
         is_f = y < hy
         lat_t = float(smootherstep(0.032 * h_scale, 0.085 * h_scale, ax))
-        z_lo = crotch_z - ((0.032 + 0.048 * lat_t) if is_f else (0.042 + 0.022 * lat_t)) * h_scale
+        z_lo = crotch_z - ((0.036 + 0.024 * lat_t) if is_f else (0.044 + 0.022 * lat_t)) * h_scale
         return z_lo, z_lo + 0.038 * h_scale
 
     if cfg("crotch", "enabled") and hips_p:
