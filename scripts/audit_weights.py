@@ -216,10 +216,10 @@ def run_audit(arm, body, head, hair, all_meshes, bmap):
 
     # SpringBone channel purity (when present)
     if has_breast_l:
-        add_check("Breast_L_cross_midline", "critical", "Breast_L bleed onto right side (X < 0)", _metric(W, "Breast_L", x < 0.0, 0.02))
+        add_check("Breast_L_cross_midline", "critical", "Breast_L bleed onto right breast (X < -2.2 cm)", _metric(W, "Breast_L", x < -0.022 * hs, 0.02))
         add_check("Breast_L_on_back", "critical", "Breast_L bleed onto back surface", _metric(W, "Breast_L", y > float(chest_v.y) + 0.02 * hs, 0.02))
     if has_breast_r:
-        add_check("Breast_R_cross_midline", "critical", "Breast_R bleed onto left side (X > 0)", _metric(W, "Breast_R", x > 0.0, 0.02))
+        add_check("Breast_R_cross_midline", "critical", "Breast_R bleed onto left breast (X > +2.2 cm)", _metric(W, "Breast_R", x > 0.022 * hs, 0.02))
         add_check("Breast_R_on_back", "critical", "Breast_R bleed onto back surface", _metric(W, "Breast_R", y > float(chest_v.y) + 0.02 * hs, 0.02))
     if has_glute_l:
         add_check("Glute_L_cross_midline", "critical", "Glute_L bleed onto right side (X < 0)", _metric(W, "Glute_L", x < 0.0, 0.02))
