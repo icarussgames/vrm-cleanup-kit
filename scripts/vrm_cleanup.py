@@ -1046,44 +1046,58 @@ def apply_cleanup(config, out_vrm=None, out_glb=None, out_blend=None, report_pat
                     break
             crotch_z = last_dense
 
+    cx_hip = float(hips_p.x) if hips_p else 0.0
+
     def _inguinal_hinge_z(x, y):
-        ax = abs(x)
+        ax = abs(x - cx_hip)
         hy = float(hips_p.y) if hips_p else 0.0
-        front_t = float(smootherstep(hy + 0.040 * h_scale, hy - 0.040 * h_scale, y))
-        z_front = crotch_z - 0.008 * h_scale + 0.076 * h_scale * float(smootherstep(0.022 * h_scale, 0.148 * h_scale, ax))
-        z_back = crotch_z + 0.006 * h_scale + 0.052 * h_scale * float(smootherstep(0.024 * h_scale, 0.148 * h_scale, ax))
+        front_t = float(smootherstep(hy + 0.045 * h_scale, hy - 0.045 * h_scale, y))
+        rise_f = max(0.088 * h_scale, (hip_j_z - crotch_z) + 0.020 * h_scale)
+        rise_b = max(0.060 * h_scale, (hip_j_z - crotch_z) - 0.006 * h_scale)
+        z_front = crotch_z - 0.012 * h_scale + rise_f * float(smootherstep(0.024 * h_scale, 0.145 * h_scale, ax))
+        z_back = crotch_z + 0.004 * h_scale + rise_b * float(smootherstep(0.024 * h_scale, 0.140 * h_scale, ax))
         return front_t * z_front + (1.0 - front_t) * z_back
 
     def _inguinal_band(x, y):
-        ax = abs(x)
+        ax = abs(x - cx_hip)
         hy = float(hips_p.y) if hips_p else 0.0
-        front_t = float(smootherstep(hy + 0.030 * h_scale, hy - 0.030 * h_scale, y))
-        b_front = (0.026 + 0.032 * float(smootherstep(0.032 * h_scale, 0.088 * h_scale, ax))) * h_scale
-        b_back = (0.040 + 0.024 * float(smootherstep(0.028 * h_scale, 0.090 * h_scale, ax))) * h_scale
+        front_t = float(smootherstep(hy + 0.035 * h_scale, hy - 0.035 * h_scale, y))
+        b_front = (0.024 + 0.062 * float(smootherstep(0.032 * h_scale, 0.088 * h_scale, ax))) * h_scale
+        b_back = (0.042 + 0.034 * float(smootherstep(0.028 * h_scale, 0.090 * h_scale, ax))) * h_scale
         return front_t * b_front + (1.0 - front_t) * b_back
 
     def _pelvic_front_anchor(x, y, z):
-        ax = abs(x)
+        ax = abs(x - cx_hip)
         hy = float(hips_p.y) if hips_p else 0.0
+        hz = float(hips_p.z) if hips_p else (hip_j_z + 0.04 * h_scale)
         front_t = float(smootherstep(hy + 0.015 * h_scale, hy - 0.025 * h_scale, y))
         pubis = (
             front_t
-            * float(smootherstep(0.056 * h_scale, 0.026 * h_scale, ax))
-            * float(smootherstep(crotch_z - 0.004 * h_scale, crotch_z + 0.024 * h_scale, z))
+            * float(smootherstep(0.048 * h_scale, 0.024 * h_scale, ax))
+            * float(smootherstep(crotch_z - 0.002 * h_scale, crotch_z + 0.020 * h_scale, z))
         )
-        front_ceil = front_t * float(smootherstep(hip_j_z - 0.014 * h_scale, hip_j_z + 0.020 * h_scale, z))
-        return max(pubis, front_ceil)
+        z_top_lo = hz - 0.036 * h_scale + 0.044 * h_scale * float(smootherstep(0.055 * h_scale, 0.140 * h_scale, ax))
+        belly_ceil = front_t * float(smootherstep(z_top_lo, z_top_lo + 0.036 * h_scale, z))
+        return 1.0 - (1.0 - pubis) * (1.0 - belly_ceil)
+
+    def _thigh_hips_floor(x, y):
+        ax = abs(x - cx_hip)
+        hy = float(hips_p.y) if hips_p else 0.0
+        is_f = y < hy
+        lat_t = float(smootherstep(0.032 * h_scale, 0.085 * h_scale, ax))
+        z_lo = crotch_z - ((0.032 + 0.048 * lat_t) if is_f else (0.042 + 0.022 * lat_t)) * h_scale
+        return z_lo, z_lo + 0.038 * h_scale
 
     if cfg("crotch", "enabled") and hips_p:
         c_iters = min(6, max(2, int(cfg("crotch", "iterations")) // 3))
         weld_m = float(cfg("crotch", "weldMm")) / 1000.0
-        z_cr_lo, z_cr_hi = crotch_z - 0.18 * h_scale, float(hips_p.z) + 0.06 * h_scale
+        z_cr_lo, z_cr_hi = crotch_z - 0.22 * h_scale, float(hips_p.z) + 0.08 * h_scale
         pelvic_verts = []
         crotch_sub = (hips_b, ul_l_b, ul_r_b)
         for i in range(len(W)):
             x, y, z = bwv[i]
-            ax = abs(x)
-            if z < z_cr_lo or z > z_cr_hi or ax > 0.24 * h_scale:
+            ax = abs(x - cx_hip)
+            if z < z_cr_lo or z > z_cr_hi or ax > 0.25 * h_scale:
                 continue
             S = sum(W[i].get(b, 0.0) for b in crotch_sub)
             if S < 1e-4:
@@ -1093,10 +1107,15 @@ def apply_cleanup(config, out_vrm=None, out_glb=None, out_blend=None, report_pat
             hb = _inguinal_band(x, y)
             w_hips_raw = float(smootherstep(z_h - hb, z_h + hb, z))
             mid_bridge = (
-                float(smootherstep(0.026 * h_scale, 0.005 * h_scale, ax))
-                * float(smootherstep(crotch_z - 0.014 * h_scale, crotch_z + 0.022 * h_scale, z))
+                float(smootherstep(0.024 * h_scale, 0.005 * h_scale, ax))
+                * float(smootherstep(crotch_z - 0.012 * h_scale, crotch_z + 0.020 * h_scale, z))
             )
-            w_h = max(w_hips_raw, mid_bridge * 0.88, _pelvic_front_anchor(x, y, z))
+            p_anc = _pelvic_front_anchor(x, y, z)
+            w_h = 1.0 - (1.0 - w_hips_raw) * (1.0 - mid_bridge * 0.88) * (1.0 - p_anc)
+            z_fl_lo, z_fl_hi = _thigh_hips_floor(x, y)
+            if z < z_fl_hi:
+                w_h *= (1.0 - float(smootherstep(z_fl_hi, z_fl_lo, z)))
+            w_h = max(0.0, min(1.0, w_h))
             w_l = max(0.0, 1.0 - w_h)
             nd = dict(W[i])
             for b in crotch_sub:
@@ -1104,11 +1123,12 @@ def apply_cleanup(config, out_vrm=None, out_glb=None, out_blend=None, report_pat
             if w_h * S > 1e-5:
                 nd[hips_b] = w_h * S
             if w_l * S > 1e-5:
+                dx = x - cx_hip
                 if z < crotch_z - 0.004 * h_scale:
-                    nd[ul_l_b if x >= 0.0 else ul_r_b] = w_l * S
-                elif x > 0.005 * h_scale:
+                    nd[ul_l_b if dx >= 0.0 else ul_r_b] = w_l * S
+                elif dx > 0.005 * h_scale:
                     nd[ul_l_b] = w_l * S
-                elif x < -0.005 * h_scale:
+                elif dx < -0.005 * h_scale:
                     nd[ul_r_b] = w_l * S
                 else:
                     nd[ul_l_b] = 0.5 * w_l * S
@@ -1316,24 +1336,85 @@ def apply_cleanup(config, out_vrm=None, out_glb=None, out_blend=None, report_pat
                         W[i].pop(hips_b, None)
                     W[i][spine_b] = W[i].get(spine_b, 0.0) + rm
 
-            z_h_post = _inguinal_hinge_z(x, bwv[i, 1])
-            hb_post = _inguinal_band(x, bwv[i, 1])
-            is_front_p = bwv[i, 1] < float(hips_p.y)
-            z_floor_lo = crotch_z - (0.023 if is_front_p else 0.040) * h_scale
-            z_floor_hi = crotch_z + (0.008 if is_front_p else -0.012) * h_scale
-            z_fade_hi = max(z_h_post - hb_post * 0.85, z_floor_hi)
-            z_fade_lo = max(z_h_post - hb_post * 1.35, z_floor_lo)
-            if z_fade_hi <= z_fade_lo + 0.012 * h_scale:
-                z_fade_hi = z_fade_lo + 0.018 * h_scale
-            if z < z_fade_hi and hips_b in W[i]:
-                hp_lo = float(smootherstep(z_fade_hi, z_fade_lo, z))
+            z_floor_lo, z_floor_hi = _thigh_hips_floor(x, bwv[i, 1])
+            if z < z_floor_hi and hips_b in W[i]:
+                hp_lo = float(smootherstep(z_floor_hi, z_floor_lo, z))
                 if hp_lo > 1e-4:
                     rm = W[i][hips_b] * hp_lo
                     W[i][hips_b] -= rm
                     if W[i][hips_b] <= 1e-5:
                         W[i].pop(hips_b, None)
-                    tgt_leg = ul_l_b if x >= 0 else ul_r_b
+                    tgt_leg = ul_l_b if (x - cx_hip) >= 0 else ul_r_b
                     W[i][tgt_leg] = W[i].get(tgt_leg, 0.0) + rm
+
+    if hips_p:
+        crotch_sub_p = (hips_b, ul_l_b, ul_r_b)
+        ing_polish_verts = [
+            i for i in range(len(W))
+            if abs(bwv[i, 0] - cx_hip) < 0.24 * h_scale
+            and abs(bwv[i, 2] - _inguinal_hinge_z(bwv[i, 0], bwv[i, 1])) < _inguinal_band(bwv[i, 0], bwv[i, 1]) * 1.35
+            and sum(W[i].get(b, 0.0) for b in crotch_sub_p) > 1e-4
+        ]
+        ing_set = set(ing_polish_verts)
+        for _ in range(4):
+            W_upd = {}
+            for i in ing_polish_verts:
+                x, y, z = bwv[i]
+                dx = x - cx_hip
+                nbs = [
+                    j for j in adj[i]
+                    if j in ing_set
+                    and not (z < crotch_z and bwv[j, 2] < crotch_z and (dx * (bwv[j, 0] - cx_hip)) < 0.0)
+                ]
+                if not nbs:
+                    continue
+                S = sum(W[i].get(b, 0.0) for b in crotch_sub_p)
+                if S < 1e-4:
+                    continue
+                acc = {b: W[i].get(b, 0.0) * 0.50 for b in crotch_sub_p}
+                inv = 0.50 / len(nbs)
+                for j in nbs:
+                    Sj = sum(W[j].get(b, 0.0) for b in crotch_sub_p)
+                    if Sj < 1e-4:
+                        continue
+                    for b in crotch_sub_p:
+                        acc[b] += (W[j].get(b, 0.0) / Sj) * S * inv
+                if z < crotch_z - 0.004 * h_scale:
+                    if dx >= 0.0:
+                        acc[ul_l_b] += acc[ul_r_b]
+                        acc[ul_r_b] = 0.0
+                    else:
+                        acc[ul_r_b] += acc[ul_l_b]
+                        acc[ul_l_b] = 0.0
+                elif dx > 0.006 * h_scale:
+                    acc[hips_b] += acc[ul_r_b]
+                    acc[ul_r_b] = 0.0
+                elif dx < -0.006 * h_scale:
+                    acc[hips_b] += acc[ul_l_b]
+                    acc[ul_l_b] = 0.0
+                pa_i = _pelvic_front_anchor(x, y, z)
+                if pa_i > 1e-4 and acc[hips_b] < pa_i * S:
+                    lt = acc[ul_l_b] + acc[ul_r_b]
+                    if lt > 1e-6:
+                        tk = min(pa_i * S - acc[hips_b], lt)
+                        acc[hips_b] += tk
+                        sc_l = (lt - tk) / lt
+                        acc[ul_l_b] *= sc_l
+                        acc[ul_r_b] *= sc_l
+                z_fl_lo, z_fl_hi = _thigh_hips_floor(x, y)
+                if z < z_fl_hi and acc[hips_b] > 1e-5:
+                    rm = acc[hips_b] * float(smootherstep(z_fl_hi, z_fl_lo, z))
+                    acc[hips_b] -= rm
+                    acc[ul_l_b if dx >= 0.0 else ul_r_b] += rm
+                nd = dict(W[i])
+                for b in crotch_sub_p:
+                    if acc[b] > 1e-5:
+                        nd[b] = acc[b]
+                    else:
+                        nd.pop(b, None)
+                W_upd[i] = nd
+            for i, d in W_upd.items():
+                W[i] = d
 
     # Distal Joint Polish: Wrists (lower_arm<->hand), Neck collar, Foot<->Toes, & Inner Crotch Fork
     wrist_verts_tot = 0
@@ -1576,13 +1657,11 @@ def apply_cleanup(config, out_vrm=None, out_glb=None, out_blend=None, report_pat
                             sc_l = (legs_tot - take) / legs_tot
                             acc[ul_l_b] *= sc_l
                             acc[ul_r_b] *= sc_l
-                is_front_f = y < float(hips_p.y)
-                z_lim_hi = crotch_z + (-0.006 if is_front_f else -0.014) * h_scale
-                z_lim_lo = crotch_z - (0.024 if is_front_f else 0.040) * h_scale
+                z_lim_lo, z_lim_hi = _thigh_hips_floor(x, y)
                 if z < z_lim_hi and acc[hips_b] > 1e-5:
                     rm = acc[hips_b] * float(smootherstep(z_lim_hi, z_lim_lo, z))
                     acc[hips_b] -= rm
-                    acc[ul_l_b if x >= 0 else ul_r_b] += rm
+                    acc[ul_l_b if (x - cx_hip) >= 0 else ul_r_b] += rm
                 nd = dict(W[i])
                 for b in (hips_b, ul_l_b, ul_r_b):
                     if acc[b] > 1e-5: nd[b] = acc[b]

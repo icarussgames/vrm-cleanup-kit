@@ -200,7 +200,7 @@ def run_audit(arm, body, head, hair, all_meshes, bmap):
 
     # Pelvis & Legs bleed + front pubic triangle groin shear
     hips_b = bmap.get("hips")
-    hips_upper_thigh_mask = np.where(y < float(hips_v.y), z < crotch_z - 0.025 * hs, z < crotch_z - 0.042 * hs)
+    hips_upper_thigh_mask = np.where(y < float(hips_v.y), z < crotch_z - 0.088 * hs, z < crotch_z - 0.072 * hs)
     front_pubis_mask = (
         (np.abs(x - float(hips_v.x)) < 0.036 * hs)
         & (y < float(hips_v.y) - 0.018 * hs)
