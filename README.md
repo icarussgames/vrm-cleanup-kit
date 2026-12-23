@@ -1,8 +1,8 @@
 # VRM Cleanup Kit
 
-Production-tested **Blender 5.x** + **`@pixiv/three-vrm`** cleanup scripts and technical recipe for fixing the most common rigging, skinning, seam, texture, and SpringBone defects in AI-generated and auto-rigged VRM 1.0 avatars (**Charakuru**, **Tripo Smart Mesh**, **Meshy**, **Mixamo**, **VRoid**, and custom Blender VRM builds).
+Production-tested **Blender 5.x** + **`@pixiv/three-vrm`** cleanup scripts and sequential technical recipe (**v2.3**) for fixing the most common rigging, skinning, seam, texture, and SpringBone defects in AI-generated and auto-rigged VRM 1.0 avatars (**Charakuru**, **Tripo Smart Mesh**, **Meshy**, **Mixamo**, **VRoid**, and custom Blender VRM builds).
 
-> **Español:** ver la guía paso a paso completa en [`GUIDE_ES.md`](GUIDE_ES.md).
+> **Español:** ver la guía paso a paso secuencial completa en [`GUIDE_ES.md`](GUIDE_ES.md).
 
 ---
 
@@ -10,22 +10,44 @@ Production-tested **Blender 5.x** + **`@pixiv/three-vrm`** cleanup scripts and t
 
 | Common Avatar Defect | Root Cause | Automated Fix in This Kit |
 |---|---|---|
-| **Surface "flaking" / peeling in `RUN` or deep bends** | Part-segmented / UV-split meshes leave `Body` split into 15–24 disconnected overlapping shells (`0.00 mm` seam duplicates) + stray crotch micro-shards | UV-preserving `remove_doubles` (`0.25 mm`, UVs stay intact per-loop) + post-weld `prune_micro_shards` (`≤8` verts) + 2-hop topological cross-shell harmonization + `2 mm` coincident seam lock |
+| **Surface "flaking" / peeling in `RUN` or deep bends** | Part-segmented / UV-split meshes leave `Body` split into 14–24 disconnected overlapping shells (`0.00 mm` seam duplicates) + stray crotch micro-shards | UV-preserving `remove_doubles` (`0.25 mm`, UVs stay intact per-loop) + post-weld `prune_micro_shards` (`≤8` verts) + 2-hop topological cross-shell harmonization + `2 mm` coincident seam lock |
 | **Breasts & neck deform when shrugging / moving arms** | Auto-rig `BVHTree.find_nearest` bleeds `shoulder` (`0.35–0.65`) into the upper bust and neck; skipping bust vertices leaves inherited bleed intact | **Active zero-bleed purge** transferring leaked `shoulder`/`upper_arm` weights inside 3D bust & neck masks to `upperChest`/`neck` + diagonal 3D armpit field |
-| **Armpit caving & spine "candy-wrapper" twist** | Hard `1.0 → 0.0` weight cliffs across ribcage, waist, and groin | Continuous `C²` (`smootherstep`) spine partition (`hips ↔ spine ↔ chest ↔ upperChest`) + coupled pelvic smoothing + post-harmonization bleed guards |
+| **Groin twists when walking, belly plumes, or opposite inner-thigh bleed spots** | Flat horizontal hip cut puts `35–77%` `upper_leg` weight on the front pubic triangle; a `±8 mm` center dead-zone bleeds across close curvy inner thighs | **Anatomical V-shaped inguinal fold** (`2.6 cm` tight pubis → `5.8 cm` / `11.6 cm` smooth lateral crease) + front pelvic anchor (`hips` = 100% on groin & hip straps) + zero-dead-zone L/R thigh separation below `crotch_z` + clean thigh-shaft `hips` cutoff |
+| **Harsh snaps at wrists, neck collar, or heels/toes** | Unsmoothed auto-rig cliffs on distal limbs & toe bleed into the heel | **Distal Joint Polish:** `5.2 cm` `C²` wrist ramp (preserving fingers), `3`-pass neck collar smooth, `7.8 cm` `C²` forefoot ramp along the true toe axis with 100% rigid heel & vertical ankle guard, and crotch-fork smoothing |
+| **Armpit caving & spine "candy-wrapper" twist** | Hard `1.0 → 0.0` weight cliffs across ribcage and waist | Continuous `C²` (`smootherstep`) 4-bone spine partition (`hips ↔ spine ↔ chest ↔ upperChest`) + post-harmonization bleed guards |
 | **Neck gap under jaw or internal throat poke-through** | Flat neck cap on `Body` or un-tucked lower neck skirt on `Head` | 4-ring skull extension on `Body` (`27 mm`) + optional shape-key-synchronized `Head` skirt tuck (applied identically across `Basis` + all morph targets with `0` animation conflict) |
-| **Torso skin looks too rosy/mismatched after color matching** | Naive cheek sampling picks up pink cheek blush (`a*` bias in CIE Lab) | Blush-rejected CIE Lab sampling (forehead + jaw + lower 55% of `a*`) + fabric/metal exclusion gate + micro-grain + UV margin dilation |
-| **Dead overdamped or permanently droopy VRM 1.0 SpringBones** | High `dragForce ≥ 0.35` kills rebound in 1 frame; low `stiffness < 0.7` sags permanently | Deep internal anchor levers + broad `C²` plateau + underdamped elastic physics verified in headless `@pixiv/three-vrm` (`Breast: 1.25 / 0.14 / 0.07`, `Glute: 1.55 / 0.16 / 0.06`) |
+| **Mismatched body/leg skin tone or vertical front/back side seams** | Cheek blush (`a*` bias in CIE Lab), single-material patching, and grazing front/back UV projection on side flanks (`θ ≈ 75°–115°`) | **Multi-material blush-rejected CIE Lab match** (lower 55% of `a*`, covers torso + legs while masking fabric/metals) + **automatic grazing-angle lateral seam repair** (`repairSideSeams: true`, pure NumPy blur, zero PIL dependency) + UV margin dilation |
+| **Dead/droopy SpringBones or kinked floating bikini cleavage straps** | High `dragForce ≥ 0.35` kills rebound; small plateau moves only breast tips; floating center straps pinned to `chest` kink into `^`/`W` shapes during bounce | Deep anchor levers + broad `C²` plateau (standard & full-volume contoured profiles) + automatic **Elastic Cleavage Bridge** linearly interpolating `Breast_R ↔ Breast_L` across floating center straps |
+
+---
+
+## Sequential Pipeline Order (`vrm_cleanup.py`)
+
+Running the stages in **this exact sequence** prevents double transformations, seam cracks, and weight bleed regressions:
+
+1. **Inspect (`inspect`)** — Auto-detects height, leg angles, bust/glute apexes, `crotchZ`, neck bounds, initial weight jumps, and SpringBone chains.
+2. **Body Topology Cleanup** — UV-preserving `remove_doubles` (`0.25 mm`, `Body` only — never `Head`) + `prune_micro_shards` (`≤ 8` verts).
+3. **Armpits, Shoulders & Active Bust/Neck Purge** — Diagonal 3D armpit field + active zero-bleed transfer out of bust and neck masks (`6` graph passes).
+4. **Continuous `C²` Spine & Waist** — 4-bone `smootherstep` partition (`hips ↔ spine ↔ chest ↔ upperChest`) + `4` waist passes.
+5. **V-Shaped Inguinal Fold, Pubic Anchor & Strict Thigh Separation** — Diagonal `C²` groin crease, front pelvic/hip-strap anchor, zero-dead-zone L/R thigh separation below `crotch_z`, and coupled inguinal smoothing.
+6. **Radial Neck Blend, 3D Cross-Shell Harmonization & Post-Harmonization Bleed Guards** — `22 mm` >2-hop topological shell harmonization (`7` passes) followed by full re-enforcement of all zero-bleed guards (`neck`, `shoulder`, `upper_leg`, front groin anchor, and `hips_on_upper_thigh` cutoff).
+7. **Distal Joint Polish & Coincident Seam Lock** — `C²` wrists, neck collar, forefoot/toes (100% rigid heel), crotch-fork smoothing, `2 mm` coincident seam lock, and strict `≤ 4` normalization.
+8. **Conditional Rest-Pose Leg Straightening** — Baked *only* after clean weights (Steps 2–7) when frontal leg bow exceeds thresholds.
+9. **Neck–Head Union** — Optional neck taper, 4-ring skull extension (`27 mm`), and optional shape-key-synchronized `Head` skirt tuck.
+10. **Textures: Multi-Material CIE Lab Skin Match + Lateral Seam Repair** — Blush-rejected CIE Lab across all exposed skin materials + grazing-angle flank seam repair (`repairSideSeams: true`) + micro-grain + UV margin dilation.
+11. **Floor Alignment (`minZ = 0.00000 m`) & Optional Canonical Height Scale** — Synchronously scales Armature, `Body`, `Hair`, `Head` (all shape keys), helpers, and VRM 1.0 colliders.
+12. **Elastic Breast/Glute SpringBones + Cleavage Bridge** — Ellipsoidal `C²` painting (with ribcage wall contouring for full-volume plateaus), `2`-pass rim smoothing, automatic linear `Breast_R ↔ Breast_L` bridge coupling for floating center straps, final `2 mm` seam lock, and VRM 1.0 SpringBone registration.
+13. **5-Gate Validation** — Strict 40-check bleed audit (`audit_weights.py --strict`), interactive WebGL heatmap inspection, 8-pose studio renders + Unlit flank check (`validate`), and headless `@pixiv/three-vrm` physics verification (`sim_springs.mjs`).
 
 ---
 
 ## Kit Contents
 
 - **`scripts/vrm_cleanup.py`** — Parameterized Blender 5.x CLI engine supporting **both standalone `.vrm` files and `.blend` / Charakuru working blends** (`inspect`, `apply`, `validate`). Auto-resolves humanoid bones from VRM 1.0 metadata or common Blender/VRoid/Mixamo naming.
-- **`scripts/audit_weights.py`** — Full-body bone bleed & VRM compliance auditor (`≤4` influences, normalization, 20+ anatomical out-of-zone bleed checks) with optional 10-panel weight heatmap rendering.
+- **`scripts/audit_weights.py`** — Full-body bone bleed & VRM compliance auditor (**40 checks**: `≤4` influences, normalization, anatomical out-of-zone bleed including `hips_on_upper_thigh` and `Breast/Glute` purity) with optional weight heatmap rendering.
 - **`scripts/sim_springs.mjs`** — Headless `@pixiv/three-vrm` SpringBone physics simulator that measures static droop (`mm`), walk bounce (`mm`), jog/jump deflection (`°` / `mm`), and elastic settle trace (plus `--sweep` parameter tuner).
 - **`examples/default_config.json`** — Calibrated default parameters (every stage individually toggleable).
-- **`GUIDE_ES.md`** — In-depth Spanish step-by-step production runbook & troubleshooting reference.
+- **`GUIDE_ES.md`** — In-depth sequential Spanish step-by-step production runbook.
 
 ---
 
@@ -50,8 +72,6 @@ blender -b --disable-autoexec --python-exit-code 1 \
   --out-json out/inspect.json
 ```
 
-This measures height, leg frontal angles, bust/glute apexes, neck bounds, and pre-existing weight jumps (`> 0.50`), and emits a ready-to-edit `defaults` block inside `out/inspect.json`.
-
 ### 2. Apply Cleanup Pipeline (Non-Destructive)
 
 ```bash
@@ -67,17 +87,18 @@ blender -b --disable-autoexec --python-exit-code 1 \
 
 > **Charakuru Workflow Rule:** Always copy your character's clean `sourceBlend` to `work/postprocess_backup.blend` once, pass `--input work/postprocess_backup.blend --out-blend work/character.blend` (leaving `--out-vrm` omitted), and finalize with `node scripts/rig.mjs finish <CHAR_ID>` so Charakuru updates `project.json` and verifies `expressionsKept: true` and `warnings: []`.
 
-### 3. Run Full-Body Weight Bleed Audit + Heatmaps
+### 3. Run Full-Body 40-Check Weight Bleed Audit + Heatmaps
 
 ```bash
 blender -b --disable-autoexec --python-exit-code 1 \
   --python scripts/audit_weights.py -- \
   --input out/avatar_clean.blend \
   --out-json out/audit.json \
-  --heatmaps out/heatmaps
+  --heatmaps out/heatmaps \
+  --strict
 ```
 
-Add `--strict` to exit non-zero if any critical bleed (`shoulder` in bust, `upper_leg` crossing midline, `over4 > 0`, `badNorm > 0`) is found.
+`--strict` exits non-zero if any critical bleed (`shoulder` in bust, `upper_leg` crossing midline, `hips_on_upper_thigh`, `over4 > 0`, `badNorm > 0`) is detected.
 
 ### 4. Render 8-Pose Diagnostic Validation Checks
 
@@ -105,12 +126,13 @@ node scripts/sim_springs.mjs --vrm out/avatar_clean.vrm --sweep Breast_L
 
 ---
 
-## Calibrated Elastic SpringBone Baseline (`@pixiv/three-vrm`)
+## Calibrated Elastic SpringBone Baselines (`@pixiv/three-vrm`)
 
-| Chain | Parent | Anchor Lever | Peak Weight / Falloff | `stiffness` | `dragForce` | `gravityPower` | `hitRadius` | Verified Behavior |
+| Profile / Chain | Parent | Anchor Lever | Peak / Plateau | `stiffness` | `dragForce` | `gravityPower` | `hitRadius` | Verified Behavior |
 |---|---|---|---|---|---|---|---|---|
-| `Breast_L/R` | `upperChest` | `~92 mm` | `0.90` / `smootherstep(0.24, 1.0, r)` | `1.25` | `0.14` | `0.07` | `0.024` | Crisp 3–4 elastic bounces, `< 5 mm` rest droop |
-| `Glute_L/R` | `hips` | `~105 mm` | `0.86` / `smootherstep(0.24, 1.0, r)` | `1.55` | `0.16` | `0.06` | `0.024` | Noticeable athletic bounce, `< 4 mm` rest droop |
+| **Standard — `Breast_L/R`** | `upperChest` | `~92 mm` | `0.90` / `0.24` | `1.25` | `0.14` | `0.07` | `0.024` | Crisp 3–4 elastic bounces (`~29°` jog), `< 5 mm` droop |
+| **Full-Volume — `Breast_L/R`** | `upperChest` | `~125 mm` | `0.96` / `0.50` | `0.82` | `0.095` | `0.085` | `0.024` | Full-mass bounce (`25 mm` walk / `61 mm, 33.8°` jog), ribcage-contoured |
+| **Standard — `Glute_L/R`** | `hips` | `~105–110 mm` | `0.86` / `0.24` | `1.55` | `0.16` | `0.06` | `0.024` | Noticeable athletic bounce (`~24°` jog), `< 4.5 mm` droop |
 
 ---
 

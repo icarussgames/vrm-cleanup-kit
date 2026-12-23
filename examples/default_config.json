@@ -44,7 +44,8 @@
     "maxLShift": 10.0,
     "microGrain": 0.45,
     "dilatePx": 4,
-    "blushRejectPercentile": 55
+    "blushRejectPercentile": 55,
+    "repairSideSeams": true
   },
   "heightScale": {
     "enabled": false,
