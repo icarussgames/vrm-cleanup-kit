@@ -1,6 +1,6 @@
 {
   "name": "vrm-cleanup-kit",
-  "version": "1.0.0",
+  "version": "3.0.0",
   "description": "Production Blender 5.x + Three-VRM cleanup, zero-bleed skinning, UV-seam anti-flaking, and elastic SpringBone toolkit for VRM 1.0 and Charakuru avatars.",
   "type": "module",
   "license": "MIT",
@@ -24,10 +24,14 @@
     "avatar"
   ],
   "scripts": {
-    "sim-springs": "node scripts/sim_springs.mjs"
+    "sim-springs": "node scripts/sim_springs.mjs",
+    "review": "node scripts/review.mjs"
   },
   "dependencies": {
     "@pixiv/three-vrm": "^3.3.0",
     "three": "^0.170.0"
+  },
+  "optionalDependencies": {
+    "playwright": "^1.50.0"
   }
 }

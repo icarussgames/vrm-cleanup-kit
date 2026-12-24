@@ -20,7 +20,7 @@
     "smoothPasses": 4
   },
   "crotch": {
-    "enabled": true,
+    "enabled": false,
     "iterations": 18,
     "weldMm": 2.5
   },

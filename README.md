@@ -1,12 +1,49 @@
 # VRM Cleanup Kit
 
-Production-tested **Blender 5.x** + **`@pixiv/three-vrm`** cleanup scripts and sequential technical recipe (**v2.3**) for fixing the most common rigging, skinning, seam, texture, and SpringBone defects in AI-generated and auto-rigged VRM 1.0 avatars (**Charakuru**, **Tripo Smart Mesh**, **Meshy**, **Mixamo**, **VRoid**, and custom Blender VRM builds).
+Fixes the usual rigging, skinning, seam, texture and SpringBone defects of AI-generated and auto-rigged **VRM 1.0** avatars (Charakuru, Tripo, Meshy, Mixamo, VRoid, custom Blender builds). Version **3.0**.
 
-> **Español:** ver la guía paso a paso secuencial completa en [`GUIDE_ES.md`](GUIDE_ES.md).
+> **Español:** [`GUIDE_ES.md`](GUIDE_ES.md). **AI agents:** [`AGENTS.md`](AGENTS.md).
+
+```bash
+pip install -r requirements.txt
+npm install
+python cleanup.py path/to/avatar.vrm --blender path/to/blender
+```
+
+The result goes to `out/<name>/`: the cleaned avatars, `SUMMARY.md` with the measurements, and before/after pictures in the same poses. The input is never changed. Without Blender: `--no-blender`.
+
+## New in 3.0: measure, then decide
+
+Fixed switches do not suit every outfit: weights that save a bikini bow bend an armour plate. The **measured recipe** (`scripts/recipe/`, plain Python) bends the mesh in 15 poses, tries several fixes per zone and keeps one only if it stretches less. Leaving the zone as it was always competes.
+
+| Zone | What it tries |
+|---|---|
+| Hips | Pelvis solver with several creases, straps and bows tied to the skin |
+| Armpits, knees, elbows | Weights taken from how an elastic skin would fold |
+| Collar, bust, hair | Rigid collar, no arm weight on the bust, elastic strap between cups, hidden hair pieces |
+| Mesh | Pinholes closed, triangles without area and inverted normals repaired |
+
+It also rejects joint and hip fixes that push a lining or the skin through the clothes.
+
+**The Blender steps now have to earn their place.** `cleanup.py` runs the recipe on the original file and on the output of the Blender steps, and recommends the second only if it halves the defects. Edges stretched more than 3x, added over all poses:
+
+| Avatar | Original | Recipe only | Blender steps + recipe |
+|---|---:|---:|---:|
+| Auto-rigged, bikini | 1229 | 505 | **54** |
+| [VRoid sample](https://github.com/vrm-c/vrm-specification/tree/master/samples/VRM1_Constraint_Twist_Sample) | 66 | **66** | 248 |
+| [Seed-san](https://github.com/vrm-c/vrm-specification/tree/master/samples/Seed-san) | 72 | **72** | 63 |
+
+An avatar that already bends well should not go through the Blender steps: on Seed-san they score a little better and still leave spikes at the hips. Numbers do not see everything: always look at the pictures.
+
+**Changed default:** the crotch step of the Blender engine (`crotch.enabled`) is now off. The recipe solves the hips better from the exported weights; with the step on, the VRoid sample went from 0 to 433 stretched edges when sitting. Turn it on in your config to get the 2.3 behaviour.
+
+### What it accepts
+
+VRM 1.0 in T-pose, with one mesh for the body and its clothes. Names do not matter: bones come from the VRM data and your names are kept. It stops with the reason when the file is VRM 0.x, compressed, or has clothes in separate meshes (join them, or use `--body-only`). Meshes bound in another pose are converted through Blender.
 
 ---
 
-## Problems Solved
+## Problems Solved by the Blender Steps
 
 | Common Avatar Defect | Root Cause | Automated Fix in This Kit |
 |---|---|---|
@@ -43,7 +80,12 @@ Running the stages in **this exact sequence** prevents double transformations, s
 
 ## Kit Contents
 
-- **`scripts/vrm_cleanup.py`** — Parameterized Blender 5.x CLI engine supporting **both standalone `.vrm` files and `.blend` / Charakuru working blends** (`inspect`, `apply`, `validate`). Auto-resolves humanoid bones from VRM 1.0 metadata or common Blender/VRoid/Mixamo naming.
+- **`cleanup.py`** — One command: recipe, Blender steps, choice, summary and pictures.
+- **`scripts/recipe/`** — The measured recipe. `recipe.py in.vrm out.vrm` runs it alone (`--batch` for folders); `audit.py avatar.vrm` only measures.
+- **`scripts/review.mjs`** — Pictures of several avatars in the same poses: `node scripts/review.mjs a.vrm,b.vrm sit,squat --zone hips`.
+- **`AGENTS.md`** — Instructions for an AI agent: run, look, find the cause, fix, ask.
+
+- **`scripts/vrm_cleanup.py`** — Parameterized Blender 5.x CLI engine supporting **both standalone `.vrm` files and `.blend` / Charakuru working blends** (`inspect`, `apply`, `convert`, `validate`). Auto-resolves humanoid bones from VRM 1.0 metadata or common Blender/VRoid/Mixamo naming.
 - **`scripts/audit_weights.py`** — Full-body bone bleed & VRM compliance auditor (**40 checks**: `≤4` influences, normalization, anatomical out-of-zone bleed including `hips_on_upper_thigh` and `Breast/Glute` purity) with optional weight heatmap rendering.
 - **`scripts/sim_springs.mjs`** — Headless `@pixiv/three-vrm` SpringBone physics simulator that measures static droop (`mm`), walk bounce (`mm`), jog/jump deflection (`°` / `mm`), and elastic settle trace (plus `--sweep` parameter tuner).
 - **`examples/default_config.json`** — Calibrated default parameters (every stage individually toggleable).
@@ -53,13 +95,14 @@ Running the stages in **this exact sequence** prevents double transformations, s
 
 ## Requirements
 
+- **Python 3.10+** with NumPy, SciPy and Pillow (`pip install -r requirements.txt`).
 - **Blender 5.2+** (tested on Blender 5.3.0) with the official **VRM Add-on for Blender** installed and enabled.
   - **Important:** Do **not** pass `--factory-startup` when invoking `vrm_cleanup.py`, or Blender will disable the VRM Add-on (`vrm_addon_extension`).
 - **Node.js 20+** (for `sim_springs.mjs`; run `npm install` once or pass `--vendor-dir`).
 
 ---
 
-## Quick Start
+## Using the Tools One by One
 
 ### 1. Inspect an Avatar (Auto-Detect Landmarks & Defaults)
 

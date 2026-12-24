@@ -14,6 +14,9 @@ Usage:
       [--report out/report.json]
 
   blender -b --disable-autoexec --python-exit-code 1 --python scripts/vrm_cleanup.py -- \\
+      convert --input avatar.vrm --out-vrm out/converted.vrm
+
+  blender -b --disable-autoexec --python-exit-code 1 --python scripts/vrm_cleanup.py -- \\
       validate --input out/clean.blend --out-dir out/validation
 """
 import argparse
@@ -230,7 +233,7 @@ def find_avatar_objects():
             head = max(sk_meshes, key=lambda o: len(o.data.shape_keys.key_blocks))
     if not body:
         cands = [o for o in meshes if o != head and o != hair] or meshes
-        body = max(cands, key=lambda o: float(get_world_verts(o)[:, 2].ptp()))
+        body = max(cands, key=lambda o: float(np.ptp(get_world_verts(o)[:, 2])))
 
     return arm, body, head, hair, meshes
 
@@ -794,7 +797,8 @@ def detect_landmarks(arm, body, head, hair, all_meshes, bmap):
             },
             "armpits": {"enabled": True, "diagSlope": 0.34, "blendWidth": round(0.115 * h_scale, 4), "smoothPasses": 6, "bustGuard": True, "stripHeadNeck": True},
             "waist": {"enabled": True, "beltZ": round(float(hips_p.z + 0.025 * h_scale), 4), "bandWidth": round(0.170 * h_scale, 4), "smoothPasses": 4},
-            "crotch": {"enabled": True, "iterations": 18, "weldMm": 2.5},
+            # Off: scripts/recipe solves the hips better from the exported weights
+            "crotch": {"enabled": False, "iterations": 18, "weldMm": 2.5},
             "legStraighten": {"enabled": need_leg_fix, "upperInwardDeg": sug_upper, "lowerOutwardDeg": sug_lower},
             "neck": {"cleanShoulderWeights": True, "extEnabled": (body != head), "extHeightMm": 27.0, "forwardSlopeMm": -9.5, "taperTip": 0.48, "neckTaperPct": 0.0, "headSkirtTuckMm": 0.0},
             "skinMatch": {"enabled": (head is not None and head != body), "strength": 0.85, "maxLShift": 10.0, "microGrain": 0.45, "dilatePx": 4, "blushRejectPercentile": 55, "repairSideSeams": True},
@@ -824,6 +828,17 @@ def detect_landmarks(arm, body, head, hair, all_meshes, bmap):
 # ---------------------------------------------------------------------------
 # Full Parameterized Cleanup Pipeline
 # ---------------------------------------------------------------------------
+def export_vrm(out_vrm, arm, all_meshes):
+    if not hasattr(bpy.ops.export_scene, "vrm"):
+        raise RuntimeError("VRM Add-on export operator not found.")
+    os.makedirs(os.path.dirname(os.path.abspath(out_vrm)), exist_ok=True)
+    bpy.ops.object.select_all(action="DESELECT")
+    arm.select_set(True)
+    for o in all_meshes:
+        o.select_set(True)
+    bpy.ops.export_scene.vrm(filepath=os.path.abspath(out_vrm), export_invisibles=False, export_only_selections=True)
+
+
 def apply_cleanup(config, out_vrm=None, out_glb=None, out_blend=None, report_path=None):
     arm, body, head, hair, all_meshes = find_avatar_objects()
     bmap = resolve_bone_map(arm)
@@ -2562,14 +2577,7 @@ def apply_cleanup(config, out_vrm=None, out_glb=None, out_blend=None, report_pat
         os.makedirs(os.path.dirname(os.path.abspath(out_blend)), exist_ok=True)
         bpy.ops.wm.save_as_mainfile(filepath=os.path.abspath(out_blend))
     if out_vrm:
-        if not hasattr(bpy.ops.export_scene, "vrm"):
-            raise RuntimeError("VRM Add-on export operator not found.")
-        os.makedirs(os.path.dirname(os.path.abspath(out_vrm)), exist_ok=True)
-        bpy.ops.object.select_all(action="DESELECT")
-        arm.select_set(True)
-        for o in all_meshes:
-            o.select_set(True)
-        bpy.ops.export_scene.vrm(filepath=os.path.abspath(out_vrm), export_invisibles=False, export_only_selections=True)
+        export_vrm(out_vrm, arm, all_meshes)
     if out_glb:
         os.makedirs(os.path.dirname(os.path.abspath(out_glb)), exist_ok=True)
         bpy.ops.object.select_all(action="DESELECT")
@@ -2717,6 +2725,10 @@ def main():
     p_app.add_argument("--out-blend", default=None, help="Save cleaned .blend")
     p_app.add_argument("--report", default=None, help="Save metrics report JSON")
 
+    p_con = sub.add_parser("convert", help="Import and export only: puts the mesh in the rest pose of the skeleton")
+    p_con.add_argument("--input", required=True, help="Input .vrm, .blend, or .glb")
+    p_con.add_argument("--out-vrm", required=True, help="Output .vrm")
+
     p_val = sub.add_parser("validate", help="Render 8 diagnostic studio poses")
     p_val.add_argument("--input", required=True, help="Cleaned .vrm or .blend")
     p_val.add_argument("--out-dir", required=True, help="Directory for diagnostic PNGs")
@@ -2734,6 +2746,9 @@ def main():
     elif args.cmd == "apply":
         cfg = json.loads(Path(args.config).read_text(encoding="utf-8")) if args.config else {}
         apply_cleanup(cfg, out_vrm=args.out_vrm, out_glb=args.out_glb, out_blend=args.out_blend, report_path=args.report)
+    elif args.cmd == "convert":
+        arm, _, _, _, all_meshes = find_avatar_objects()
+        export_vrm(args.out_vrm, arm, all_meshes)
     elif args.cmd == "validate":
         run_validation(args.out_dir)
 

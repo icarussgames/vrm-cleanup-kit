@@ -1,6 +1,39 @@
 # Guía Paso a Paso: Limpieza y Post-Proceso de Avatares VRM 1.0
 
-> Procedimiento técnico secuencial (**v2.3**) para limpiar topología, pesos de rig, articulaciones distales, costuras UV, tono de piel multi-material, costuras laterales y física SpringBone en avatares VRM 1.0 generados con **Charakuru**, **Tripo Smart Mesh**, **Meshy**, **Mixamo**, **VRoid** o **Blender**.
+> Procedimiento técnico secuencial (**v3.0**) para limpiar topología, pesos de rig, articulaciones distales, costuras UV, tono de piel multi-material, costuras laterales y física SpringBone en avatares VRM 1.0 generados con **Charakuru**, **Tripo Smart Mesh**, **Meshy**, **Mixamo**, **VRoid** o **Blender**.
+
+---
+
+## Novedad de la versión 3.0: medir y después decidir
+
+```bash
+pip install -r requirements.txt
+npm install
+python cleanup.py ruta/avatar.vrm --blender ruta/a/blender
+```
+
+Deja en `out/<nombre>/` los avatares corregidos, `SUMMARY.md` con las medidas e imágenes de antes y después. El original no cambia. Sin Blender: `--no-blender`.
+
+La **receta medida** (`scripts/recipe/`) dobla la malla en 15 poses, prueba varios arreglos por zona y conserva uno solo si la malla se estira menos. Después compara dos rutas, y recomienda la segunda solo si reduce los defectos a la mitad:
+
+1. la receta sobre el archivo original;
+2. los pasos de Blender de esta guía y luego la receta.
+
+Los pasos 2–12 ayudan mucho a un avatar con auto-rig, pero **empeoran uno que ya se dobla bien** (por ejemplo, de VRoid). Por eso ya no se aplican a ciegas. **Mira siempre las imágenes:** hay defectos que los números no ven.
+
+El **Paso 5** (`crotch.enabled`) viene **apagado**: la receta resuelve mejor la cadera. Con él encendido, un avatar de VRoid pasó de 0 a 433 aristas estiradas al sentarse.
+
+| Problema | Opción |
+|---|---|
+| La garganta atraviesa un cuello alto | `--tuck-throat` |
+| Muesca oscura en el borde de un cuello alto | `--config` con `{"neck": {"extEnabled": false}}` |
+| Armadura: sin rebote | `--rigid breasts glutes` |
+| Ropa en mallas separadas | Unirlas al cuerpo, o `--body-only` |
+| Pliegue feo al sentarse, con piel o calzas continuas | `--elastic-hips`, y mirar sentado por detrás |
+
+Acepta VRM 1.0 en T-pose. Los nombres de huesos y mallas dan igual y se conservan. Si no puede con un archivo, dice por qué.
+
+El resto de esta guía explica los pasos de Blender uno por uno.
 
 ---
 
@@ -76,6 +109,8 @@ Mide automáticamente estatura, ángulos frontales de piernas, ápices de busto/
 ---
 
 ## Paso 5 — Pliegue Inguinal en V, Ancla Púbica y Separación Estricta de Muslos
+
+> Apagado por defecto desde la 3.0. Se activa con `"crotch": {"enabled": true}`.
 
 - **Problema resuelto:** un corte pélvico horizontal plano retuerce la entrepierna y las prendas bajas al caminar, envía peso `upper_leg` al abdomen bajo y (cuando existe una zona muerta central `±8 mm`) sangra peso de una pierna al muslo interno opuesto.
 - **Solución:**
